@@ -1,0 +1,6 @@
+node_modules/
+downloads/
+esound.db
+*.log
+.DS_Store
+.env

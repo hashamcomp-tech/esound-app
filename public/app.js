@@ -1,0 +1,1774 @@
+/**
+ * eSound - Frontend Application Logic
+ */
+
+// SVG Icons (Reused in JS)
+const icons = {
+    play: `<svg class="play-icon" viewBox='0 0 24 24' fill='currentColor'><path d='M8 5v14l11-7z'/></svg>`,
+    pause: `<svg class="pause-icon" viewBox='0 0 24 24' fill='currentColor'><path d='M6 4h4v16H6zM14 4h4v16h-4z'/></svg>`,
+    musicNote: `<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'><path d='M9 18V5l12-2v13'/><circle cx='6' cy='18' r='3'/><circle cx='18' cy='16' r='3'/></svg>`,
+    trash: `<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'><polyline points='3 6 5 6 21 6'/><path d='M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2'/></svg>`
+};
+
+// ─── IndexedDB Offline Support ────────────────────────────────────────────────
+const idb = {
+    dbPromise: null,
+    init() {
+        if (!this.dbPromise) {
+            this.dbPromise = new Promise((resolve, reject) => {
+                const req = indexedDB.open('esound-offline', 1);
+                req.onupgradeneeded = (e) => {
+                    const db = e.target.result;
+                    if (!db.objectStoreNames.contains('library')) db.createObjectStore('library', { keyPath: 'id' });
+                    if (!db.objectStoreNames.contains('playlists')) db.createObjectStore('playlists', { keyPath: 'id' });
+                    if (!db.objectStoreNames.contains('playlist_songs')) {
+                        const store = db.createObjectStore('playlist_songs', { keyPath: ['playlist_id', 'song_id'] });
+                        store.createIndex('playlist_id', 'playlist_id', { unique: false });
+                    }
+                    if (!db.objectStoreNames.contains('user')) db.createObjectStore('user', { keyPath: 'id' });
+                };
+                req.onsuccess = (e) => resolve(e.target.result);
+                req.onerror = (e) => reject(e.target.error);
+            });
+        }
+        return this.dbPromise;
+    },
+    async _exec(storeName, mode, callback) {
+        const db = await this.init();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(storeName, mode);
+            const store = tx.objectStore(storeName);
+            const req = callback(store);
+            tx.oncomplete = () => resolve(req.result);
+            tx.onerror = () => reject(tx.error);
+        });
+    },
+    async saveLibrary(songs) {
+        const db = await this.init();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction('library', 'readwrite');
+            const store = tx.objectStore('library');
+            store.clear();
+            songs.forEach(song => store.put(song));
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+        });
+    },
+    getLibrary() { return this._exec('library', 'readonly', store => store.getAll()); },
+    async savePlaylists(playlists) {
+        const db = await this.init();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction('playlists', 'readwrite');
+            const store = tx.objectStore('playlists');
+            store.clear();
+            playlists.forEach(p => store.put(p));
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+        });
+    },
+    getPlaylists() { return this._exec('playlists', 'readonly', store => store.getAll()); },
+    async savePlaylistSongs(playlistId, songs) {
+        const db = await this.init();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction('playlist_songs', 'readwrite');
+            const store = tx.objectStore('playlist_songs');
+            const index = store.index('playlist_id');
+            // First, collect all keys for this playlist
+            const keysReq = index.getAllKeys(IDBKeyRange.only(playlistId));
+            keysReq.onsuccess = () => {
+                // Delete each existing entry for this playlist
+                (keysReq.result || []).forEach(key => store.delete(key));
+                // Then insert the new songs
+                songs.forEach(s => store.put({ ...s, playlist_id: playlistId, song_id: s.id }));
+            };
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+        });
+    },
+    getPlaylistSongs(playlistId) {
+        return this._exec('playlist_songs', 'readonly', store => {
+            const index = store.index('playlist_id');
+            return index.getAll(IDBKeyRange.only(playlistId));
+        });
+    },
+    async saveUser(user) {
+        const db = await this.init();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction('user', 'readwrite');
+            const store = tx.objectStore('user');
+            store.clear();
+            store.put(user);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+        });
+    },
+    async getUser() { 
+        const users = await this._exec('user', 'readonly', store => store.getAll()); 
+        return users[0] || null;
+    }
+};
+
+// ─── Auth ─────────────────────────────────────────────────────────────────────
+
+const auth = {
+    token: localStorage.getItem('esound_token'),
+    user: null
+};
+
+// Attach auth header to all protected requests
+async function authFetch(url, options = {}) {
+    const headers = { ...(options.headers || {}) };
+    if (auth.token) headers['Authorization'] = `Bearer ${auth.token}`;
+    const res = await fetch(url, { ...options, headers });
+    if (res.status === 401) {
+        // Token expired or invalid — log out
+        logout();
+        return null;
+    }
+    return res;
+}
+
+function logout() {
+    auth.token = null;
+    auth.user = null;
+    localStorage.removeItem('esound_token');
+    document.getElementById('app').classList.add('hidden');
+    document.getElementById('auth-screen').classList.remove('hidden');
+    document.getElementById('login-username').value = '';
+    document.getElementById('login-password').value = '';
+}
+
+function showApp(user) {
+    auth.user = user;
+    document.getElementById('auth-screen').classList.add('hidden');
+    document.getElementById('app').classList.remove('hidden');
+    // Update sidebar user display
+    document.getElementById('user-name').textContent = user.username;
+    document.getElementById('user-avatar').textContent = user.username[0];
+}
+
+async function checkAuth() {
+    if (!auth.token) return false;
+    try {
+        const res = await fetch('/api/auth/me', {
+            headers: { 'Authorization': `Bearer ${auth.token}` }
+        });
+        if (!res.ok) { auth.token = null; localStorage.removeItem('esound_token'); return false; }
+        const user = await res.json();
+        await idb.saveUser(user);
+        showApp(user);
+        return true;
+    } catch (e) {
+        const cachedUser = await idb.getUser();
+        if (cachedUser && auth.token) {
+            showApp(cachedUser);
+            return true;
+        }
+        return false;
+    }
+}
+
+// Application State
+const state = {
+    songs: [],
+    currentSong: null,
+    currentIndex: -1,
+    isPlaying: false,
+    shuffleMode: false,
+    currentSort: 'recent',
+    currentView: 'library',
+    searchQuery: '',
+    searchSource: 'ytmusic',
+    shuffleQueue: [],
+    volume: 0.8,
+    audio: new Audio(),
+    playerVisible: false,
+    // Playlists
+    playlists: [],
+    currentPlaylistId: null
+};
+
+// DOM Elements
+const DOM = {
+    views: {
+        library: document.getElementById('view-library'),
+        search: document.getElementById('view-search'),
+        download: document.getElementById('view-download')
+    },
+    nav: {
+        btns: document.querySelectorAll('.nav-btn'),
+        sidebar: document.getElementById('sidebar'),
+        overlay: document.getElementById('sidebar-overlay'),
+        menuBtn: document.getElementById('menu-btn'),
+        closeBtn: document.getElementById('close-sidebar')
+    },
+    library: {
+        songList: document.getElementById('song-list'),
+        search: document.getElementById('library-search'),
+        sortBtns: document.querySelectorAll('.sort-btn'),
+        count: document.getElementById('song-count'),
+        loading: document.getElementById('library-loading')
+    },
+    search: {
+        input: document.getElementById('yt-search'),
+        sourceBtns: document.querySelectorAll('#source-controls .sort-btn'),
+        btn: document.getElementById('yt-search-btn'),
+        results: document.getElementById('search-results'),
+        loading: document.getElementById('search-loading')
+    },
+    download: {
+        input: document.getElementById('url-input'),
+        btn: document.getElementById('download-btn'),
+        status: document.getElementById('download-status'),
+        recent: document.getElementById('recent-downloads')
+    },
+    player: {
+        bar: document.getElementById('player-bar'),
+        title: document.getElementById('player-title'),
+        artist: document.getElementById('player-artist'),
+        thumb: document.getElementById('player-thumb'),
+        thumbFallback: document.getElementById('player-thumb-fallback'),
+        thumbWrapper: document.querySelector('.player-thumb-wrapper'),
+        songText: document.querySelector('.player-song-text'),
+        btnPlay: document.getElementById('btn-play'),
+        btnPrev: document.getElementById('btn-prev'),
+        btnNext: document.getElementById('btn-next'),
+        btnShuffle: document.getElementById('btn-shuffle'),
+        btnMode: document.getElementById('btn-mode'),
+        btnVolume: document.getElementById('btn-volume'),
+        volumeSlider: document.getElementById('volume-slider'),
+        timeCurrent: document.getElementById('time-current'),
+        timeTotal: document.getElementById('time-total'),
+        progressContainer: document.getElementById('progress-container'),
+        progressBar: document.getElementById('progress-bar')
+    },
+    fsPlayer: {
+        overlay: document.getElementById('fullscreen-player'),
+        backdrop: document.getElementById('fs-backdrop'),
+        collapseBtn: document.getElementById('fs-collapse-btn'),
+        title: document.getElementById('fs-player-title'),
+        artist: document.getElementById('fs-player-artist'),
+        thumb: document.getElementById('fs-player-thumb'),
+        thumbFallback: document.getElementById('fs-player-thumb-fallback'),
+        btnPlay: document.getElementById('fs-btn-play'),
+        btnPrev: document.getElementById('fs-btn-prev'),
+        btnNext: document.getElementById('fs-btn-next'),
+        btnShuffle: document.getElementById('fs-btn-shuffle'),
+        btnMode: document.getElementById('fs-btn-mode'),
+        timeCurrent: document.getElementById('fs-time-current'),
+        timeTotal: document.getElementById('fs-time-total'),
+        progressContainer: document.getElementById('fs-progress-container'),
+        progressBar: document.getElementById('fs-progress-bar'),
+        btnVolume: document.getElementById('fs-btn-volume'),
+        volumeSlider: document.getElementById('fs-volume-slider')
+    },
+    toastContainer: document.getElementById('toast-container'),
+    authScreen: document.getElementById('auth-screen'),
+    logoutBtn: document.getElementById('logout-btn')
+};
+
+// --- Initialization ---
+async function init() {
+    setupNetworkIndicator();
+    setupSyncListener();
+    setupEventListeners();
+    setupAuthListeners();
+    setupMediaSessionHandlers();
+
+    const isAuthed = await checkAuth();
+    if (isAuthed) {
+        fetchLibrary();
+        fetchPlaylists();
+    }
+
+    // Set initial volume visually
+    updateVolumeSliderCSS(state.volume * 100);
+}
+
+function setupSyncListener() {
+    if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.addEventListener('message', (event) => {
+            const data = event.data || {};
+            if (data.type === 'SYNC_START') {
+                document.querySelectorAll(`.offline-sync-indicator[data-filename="${data.filename}"]`).forEach(el => {
+                    el.innerHTML = `<div class="spinner" style="width: 12px; height: 12px; border-width: 2px;" title="Downloading for offline playback..."></div>`;
+                });
+            } else if (data.type === 'SYNC_DONE') {
+                document.querySelectorAll(`.offline-sync-indicator[data-filename="${data.filename}"]`).forEach(el => {
+                    el.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width:14px; height:14px; color:var(--success);" title="Available Offline"><polyline points="20 6 9 17 4 12"/></svg>`;
+                });
+            }
+        });
+    }
+}
+
+async function updateSyncIndicators() {
+    if (!('caches' in window)) return;
+    try {
+        const cache = await caches.open('esound-audio-v5');
+        const elements = document.querySelectorAll('.offline-sync-indicator');
+        for (const el of elements) {
+            const filename = el.dataset.filename;
+            if (!filename) continue;
+            const has = await cache.match(`/audio/${filename}`);
+            if (has) {
+                el.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width:14px; height:14px; color:var(--success);" title="Available Offline"><polyline points="20 6 9 17 4 12"/></svg>`;
+            }
+        }
+    } catch (e) {
+        console.warn('Could not check audio cache', e);
+    }
+}
+
+function setupNetworkIndicator() {
+    window.addEventListener('online', () => {
+        showToast('Back online', 'success');
+        if (auth.token) {
+            fetchLibrary();
+            fetchPlaylists();
+        }
+    });
+
+    window.addEventListener('offline', () => {
+        showToast('You are offline', 'error');
+    });
+}
+
+// --- Event Listeners ---
+function setupAuthListeners() {
+    const loginForm   = document.getElementById('login-form');
+    const signupForm  = document.getElementById('signup-form');
+    const tabLogin    = document.getElementById('tab-login');
+    const tabSignup   = document.getElementById('tab-signup');
+    const logoutBtn   = document.getElementById('logout-btn');
+
+    // Tab switching
+    tabLogin.addEventListener('click', () => {
+        tabLogin.classList.add('active');
+        tabSignup.classList.remove('active');
+        loginForm.classList.remove('hidden');
+        signupForm.classList.add('hidden');
+        document.getElementById('login-error').textContent = '';
+    });
+    tabSignup.addEventListener('click', () => {
+        tabSignup.classList.add('active');
+        tabLogin.classList.remove('active');
+        signupForm.classList.remove('hidden');
+        loginForm.classList.add('hidden');
+        document.getElementById('signup-error').textContent = '';
+    });
+
+    // Login
+    loginForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const btn = document.getElementById('login-btn');
+        const errEl = document.getElementById('login-error');
+        const username = document.getElementById('login-username').value.trim();
+        const password = document.getElementById('login-password').value;
+        btn.disabled = true;
+        btn.textContent = 'Signing in...';
+        errEl.textContent = '';
+        try {
+            const res = await fetch('/api/auth/login', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ username, password })
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Login failed');
+            auth.token = data.token;
+            localStorage.setItem('esound_token', data.token);
+            showApp(data.user);
+            fetchLibrary();
+        } catch (err) {
+            errEl.textContent = err.message;
+        } finally {
+            btn.disabled = false;
+            btn.textContent = 'Sign In';
+        }
+    });
+
+    // Sign up
+    signupForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const btn = document.getElementById('signup-btn');
+        const errEl = document.getElementById('signup-error');
+        const username = document.getElementById('signup-username').value.trim();
+        const email    = document.getElementById('signup-email').value.trim();
+        const password = document.getElementById('signup-password').value;
+        btn.disabled = true;
+        btn.textContent = 'Creating account...';
+        errEl.textContent = '';
+        try {
+            const res = await fetch('/api/auth/signup', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ username, email, password })
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Signup failed');
+            auth.token = data.token;
+            localStorage.setItem('esound_token', data.token);
+            showApp(data.user);
+            fetchLibrary();
+        } catch (err) {
+            errEl.textContent = err.message;
+        } finally {
+            btn.disabled = false;
+            btn.textContent = 'Create Account';
+        }
+    });
+
+    // Logout
+    logoutBtn.addEventListener('click', () => {
+        if (confirm('Sign out of eSound?')) logout();
+    });
+}
+
+function setupEventListeners() {
+    // Navigation
+    DOM.nav.btns.forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            const viewName = e.currentTarget.dataset.view;
+            switchView(viewName);
+            closeMobileSidebar();
+        });
+    });
+
+    // Mobile Sidebar
+    DOM.nav.menuBtn.addEventListener('click', openMobileSidebar);
+    DOM.nav.closeBtn.addEventListener('click', closeMobileSidebar);
+    DOM.nav.overlay.addEventListener('click', closeMobileSidebar);
+
+    // Library Controls
+    DOM.library.sortBtns.forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            DOM.library.sortBtns.forEach(b => b.classList.remove('active'));
+            e.currentTarget.classList.add('active');
+            state.currentSort = e.currentTarget.dataset.sort;
+            fetchLibrary();
+        });
+    });
+
+    // Discover Source Controls
+    DOM.search.sourceBtns.forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            DOM.search.sourceBtns.forEach(b => b.classList.remove('active'));
+            e.currentTarget.classList.add('active');
+            state.searchSource = e.currentTarget.dataset.source;
+            // Re-run the search against the new source if there's an active query
+            if (DOM.search.input.value.trim()) {
+                performYTSearch();
+            }
+        });
+    });
+
+    let debounceTimeout;
+    DOM.library.search.addEventListener('input', (e) => {
+        clearTimeout(debounceTimeout);
+        debounceTimeout = setTimeout(() => {
+            state.searchQuery = e.target.value.trim();
+            fetchLibrary();
+        }, 300);
+    });
+
+    // YouTube Search
+    DOM.search.btn.addEventListener('click', performYTSearch);
+    DOM.search.input.addEventListener('keypress', (e) => {
+        if (e.key === 'Enter') performYTSearch();
+    });
+
+    // Download URL
+    DOM.download.btn.addEventListener('click', performDownload);
+    DOM.download.input.addEventListener('keypress', (e) => {
+        if (e.key === 'Enter') performDownload();
+    });
+
+    // Player Controls
+    DOM.player.btnPlay.addEventListener('click', togglePlay);
+    DOM.player.btnPrev.addEventListener('click', playPrev);
+    DOM.player.btnNext.addEventListener('click', playNext);
+    
+    DOM.player.btnShuffle.addEventListener('click', toggleShuffle);
+    DOM.player.btnMode.addEventListener('click', () => {
+        if (state.shuffleMode) {
+            toggleShuffle();
+        } else {
+            showToast('Sequential mode active. Toggle shuffle with the shuffle button.', 'info');
+        }
+    });
+
+    // Fullscreen Player Controls (mirror the mini player's controls)
+    DOM.fsPlayer.btnPlay.addEventListener('click', togglePlay);
+    DOM.fsPlayer.btnPrev.addEventListener('click', playPrev);
+    DOM.fsPlayer.btnNext.addEventListener('click', playNext);
+    DOM.fsPlayer.btnShuffle.addEventListener('click', toggleShuffle);
+    DOM.fsPlayer.btnMode.addEventListener('click', () => {
+        if (state.shuffleMode) {
+            toggleShuffle();
+        } else {
+            showToast('Sequential mode active. Toggle shuffle with the shuffle button.', 'info');
+        }
+    });
+
+    // Expand to fullscreen player when the cover art or title/artist is clicked
+    DOM.player.thumbWrapper.addEventListener('click', openFullscreenPlayer);
+    DOM.player.songText.addEventListener('click', openFullscreenPlayer);
+
+    // Collapse the fullscreen player
+    DOM.fsPlayer.collapseBtn.addEventListener('click', closeFullscreenPlayer);
+    DOM.fsPlayer.backdrop.addEventListener('click', closeFullscreenPlayer);
+
+    // Audio Events
+    state.audio.addEventListener('timeupdate', updateProgress);
+    state.audio.addEventListener('loadedmetadata', () => {
+        const total = formatTime(state.audio.duration);
+        DOM.player.timeTotal.textContent = total;
+        DOM.fsPlayer.timeTotal.textContent = total;
+        
+        if ('mediaSession' in navigator && navigator.mediaSession.setPositionState) {
+            try {
+                navigator.mediaSession.setPositionState({
+                    duration: state.audio.duration,
+                    playbackRate: state.audio.playbackRate,
+                    position: state.audio.currentTime
+                });
+            } catch (e) {}
+        }
+    });
+    // Resume background downloads once the browser has enough data to play
+    state.audio.addEventListener('canplaythrough', () => {
+        sendSyncMessage('RESUME_SYNC');
+    });
+    state.audio.addEventListener('ended', () => {
+        sendSyncMessage('RESUME_SYNC');
+        playNext();
+    });
+    state.audio.addEventListener('error', () => {
+        sendSyncMessage('RESUME_SYNC');
+        showToast('Error playing audio file', 'error');
+        state.isPlaying = false;
+        updatePlayButtonUI();
+    });
+
+    // Progress Bar (mini + fullscreen)
+    DOM.player.progressContainer.addEventListener('click', seekFromEvent);
+    DOM.fsPlayer.progressContainer.addEventListener('click', seekFromEvent);
+
+    // Volume (mini + fullscreen)
+    DOM.player.volumeSlider.addEventListener('input', (e) => setVolume(e.target.value));
+    DOM.player.btnVolume.addEventListener('click', toggleMute);
+    DOM.fsPlayer.volumeSlider.addEventListener('input', (e) => setVolume(e.target.value));
+    DOM.fsPlayer.btnVolume.addEventListener('click', toggleMute);
+
+    // Keyboard Shortcuts
+    document.addEventListener('keydown', (e) => {
+        // Don't trigger if user is typing in an input
+        if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+
+        if (e.code === 'Space') {
+            e.preventDefault();
+            togglePlay();
+        } else if (e.code === 'ArrowLeft') {
+            if (state.audio.currentTime > 5) state.audio.currentTime -= 5;
+            else state.audio.currentTime = 0;
+        } else if (e.code === 'ArrowRight') {
+            if (state.audio.currentTime < state.audio.duration - 5) state.audio.currentTime += 5;
+        } else if (e.code === 'Escape') {
+            closeFullscreenPlayer();
+        }
+    });
+}
+
+function seekFromEvent(e) {
+    if (!state.audio.duration) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const pos = (e.clientX - rect.left) / rect.width;
+    state.audio.currentTime = pos * state.audio.duration;
+}
+
+function setVolume(val) {
+    state.volume = val / 100;
+    state.audio.volume = state.volume;
+    DOM.player.volumeSlider.value = val;
+    DOM.fsPlayer.volumeSlider.value = val;
+    updateVolumeSliderCSS(val);
+}
+
+function toggleMute() {
+    if (state.audio.volume > 0) {
+        state.audio.volume = 0;
+        DOM.player.volumeSlider.value = 0;
+        DOM.fsPlayer.volumeSlider.value = 0;
+        updateVolumeSliderCSS(0);
+    } else {
+        state.audio.volume = state.volume || 0.8;
+        DOM.player.volumeSlider.value = state.volume * 100;
+        DOM.fsPlayer.volumeSlider.value = state.volume * 100;
+        updateVolumeSliderCSS(state.volume * 100);
+    }
+}
+
+// --- Fullscreen Player ---
+function openFullscreenPlayer() {
+    if (!state.currentSong) return; // nothing to show yet
+    DOM.fsPlayer.overlay.classList.remove('hidden');
+    document.body.style.overflow = 'hidden';
+}
+
+function closeFullscreenPlayer() {
+    DOM.fsPlayer.overlay.classList.add('hidden');
+    document.body.style.overflow = '';
+}
+
+// --- Navigation ---
+function switchView(viewName) {
+    state.currentView = viewName;
+    
+    // Update nav buttons
+    DOM.nav.btns.forEach(btn => {
+        if (btn.dataset.view === viewName) {
+            btn.classList.add('active');
+        } else {
+            btn.classList.remove('active');
+        }
+    });
+
+    // Update views
+    Object.keys(DOM.views).forEach(key => {
+        if (key === viewName) {
+            DOM.views[key].classList.remove('hidden-view');
+        } else {
+            DOM.views[key].classList.add('hidden-view');
+        }
+    });
+}
+
+function openMobileSidebar() {
+    DOM.nav.sidebar.classList.add('open');
+    DOM.nav.overlay.classList.add('show');
+}
+
+function closeMobileSidebar() {
+    DOM.nav.sidebar.classList.remove('open');
+    DOM.nav.overlay.classList.remove('show');
+}
+
+// --- Data Fetching & Rendering ---
+
+async function fetchLibrary() {
+    DOM.library.loading.classList.remove('hidden');
+    DOM.library.songList.innerHTML = '';
+    
+    try {
+        let url = `/api/songs?sort=${state.currentSort}`;
+        if (state.searchQuery) url += `&q=${encodeURIComponent(state.searchQuery)}`;
+        
+        const res = await authFetch(url);
+        if (!res || !res.ok) throw new Error('Failed to fetch library');
+        const data = await res.json();
+        
+        state.songs = data.songs || [];
+        await idb.saveLibrary(state.songs);
+        renderLibrary();
+        updateShuffleQueue();
+        cacheSongsForOffline(state.songs);
+
+    } catch (err) {
+        console.error(err);
+        try {
+            let cachedSongs = await idb.getLibrary();
+            if (cachedSongs && cachedSongs.length > 0) {
+                // Apply local search filter since the server isn't available
+                if (state.searchQuery) {
+                    const q = state.searchQuery.toLowerCase();
+                    cachedSongs = cachedSongs.filter(s =>
+                        (s.title && s.title.toLowerCase().includes(q)) ||
+                        (s.artist && s.artist.toLowerCase().includes(q))
+                    );
+                }
+                // Apply local sort
+                switch (state.currentSort) {
+                    case 'oldest':
+                        cachedSongs.sort((a, b) => (a.added_at || '').localeCompare(b.added_at || ''));
+                        break;
+                    case 'alpha':
+                        cachedSongs.sort((a, b) => (a.title || '').localeCompare(b.title || '', undefined, { sensitivity: 'base' }));
+                        break;
+                    case 'recent':
+                    default:
+                        cachedSongs.sort((a, b) => (b.added_at || '').localeCompare(a.added_at || ''));
+                        break;
+                }
+                state.songs = cachedSongs;
+                renderLibrary();
+                updateShuffleQueue();
+                showToast('Offline — showing cached library', 'info');
+            } else {
+                renderEmptyState(DOM.library.songList, 'Error loading songs. Backend might be down.');
+            }
+        } catch (idbErr) {
+            showToast('Could not load library', 'error');
+            renderEmptyState(DOM.library.songList, 'Error loading songs.');
+        }
+    } finally {
+        DOM.library.loading.classList.add('hidden');
+    }
+}
+
+// Ask the service worker to download & cache song audio/artwork in the
+// background so the library keeps working with no network at all.
+function cacheSongsForOffline(songs) {
+    if (!('serviceWorker' in navigator) || !navigator.serviceWorker.controller) return;
+    if (!songs || songs.length === 0) return;
+    navigator.serviceWorker.controller.postMessage({
+        type: 'CACHE_SONGS',
+        songs: songs.map(s => ({ filename: s.filename, thumbnail: s.thumbnail }))
+    });
+}
+
+function renderLibrary() {
+    const container = DOM.library.songList;
+    container.innerHTML = '';
+    
+    DOM.library.count.textContent = `${state.songs.length} song${state.songs.length !== 1 ? 's' : ''}`;
+    
+    if (state.songs.length === 0) {
+        let msg = state.searchQuery ? 'No songs found matching your search.' : 'Your library is empty. Discover new music or download via URL.';
+        renderEmptyState(container, msg);
+        return;
+    }
+    
+    state.songs.forEach((song, index) => {
+        const item = document.createElement('div');
+        item.className = 'song-item';
+        // Add active/playing classes if this is the current song
+        if (state.currentSong && state.currentSong.id === song.id) {
+            item.classList.add('active');
+            if (state.isPlaying) item.classList.add('is-playing');
+        }
+        item.dataset.index = index;
+        
+        // Thumbnail handling
+        let thumbHtml = `<div class="thumb-fallback">${icons.musicNote}</div>`;
+        if (song.thumbnail) {
+            thumbHtml = `<img class="thumb" src="${song.thumbnail}" alt="${escapeHtml(song.title)}" onerror="this.outerHTML='<div class=\\'thumb-fallback\\'>${icons.musicNote}</div>'">`;
+        } else if (song.youtube_id) {
+            thumbHtml = `<img class="thumb" src="https://img.youtube.com/vi/${song.youtube_id}/mqdefault.jpg" alt="${escapeHtml(song.title)}" onerror="this.outerHTML='<div class=\\'thumb-fallback\\'>${icons.musicNote}</div>'">`;
+        }
+        
+        item.innerHTML = `
+            <div class="offline-sync-indicator" data-filename="${song.filename}" style="width:16px; height:16px; display:flex; align-items:center; justify-content:center; margin-right:8px; flex-shrink:0;"></div>
+            ${thumbHtml}
+            <div class="song-info-container">
+                <div class="title">${escapeHtml(song.title || 'Unknown Title')}</div>
+                <div class="artist">${escapeHtml(song.artist || 'Unknown Artist')}</div>
+            </div>
+            <div class="playing-eq">
+                <div class="eq-bar"></div><div class="eq-bar"></div><div class="eq-bar"></div>
+            </div>
+            <div class="duration">${formatTime(song.duration || 0)}</div>
+            <div class="song-menu-wrapper">
+                <button class="song-menu-btn" title="More options">
+                    <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>
+                </button>
+                <div class="song-menu-dropdown">
+                    <button class="song-menu-item add-to-playlist-action" data-id="${song.id}">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                        <span>Add to Playlist</span>
+                    </button>
+                    <button class="song-menu-item delete-action" data-id="${song.id}">
+                        ${icons.trash}
+                        <span>Delete</span>
+                    </button>
+                </div>
+            </div>
+        `;
+        
+        // Play song on click
+        item.addEventListener('click', (e) => {
+            if (e.target.closest('.song-menu-wrapper')) return;
+            playSong(index);
+        });
+        
+        // Three-dot menu toggle
+        const menuBtn = item.querySelector('.song-menu-btn');
+        const dropdown = item.querySelector('.song-menu-dropdown');
+        menuBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            // Close any other open menus
+            document.querySelectorAll('.song-menu-dropdown.open').forEach(d => {
+                if (d !== dropdown) d.classList.remove('open');
+            });
+            const willOpen = !dropdown.classList.contains('open');
+            dropdown.classList.toggle('open', willOpen);
+            if (willOpen) positionDropdown(dropdown);
+        });
+
+        // Delete handler
+        item.querySelector('.delete-action').addEventListener('click', (e) => {
+            e.stopPropagation();
+            dropdown.classList.remove('open');
+            if (confirm(`Are you sure you want to delete "${song.title}"?`)) {
+                deleteSong(song.id);
+            }
+        });
+
+        // Add to playlist handler
+        item.querySelector('.add-to-playlist-action').addEventListener('click', (e) => {
+            e.stopPropagation();
+            dropdown.classList.remove('open');
+            openAddToPlaylistModal(song.id);
+        });
+        
+        container.appendChild(item);
+    });
+    updateSyncIndicators();
+}
+
+function renderEmptyState(container, message) {
+    container.innerHTML = `
+        <div class="empty-state">
+            <svg class="empty-icon" viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.5'><circle cx='11' cy='11' r='8'/><path d='M21 21l-4.35-4.35'/></svg>
+            <p>${message}</p>
+            ${state.currentView === 'library' && !state.searchQuery ? '<button class="primary-btn" onclick="switchView(\'search\')">Discover Music</button>' : ''}
+        </div>
+    `;
+}
+
+// --- Player Logic ---
+
+function showPlayerBar() {
+    if (!state.playerVisible) {
+        DOM.player.bar.classList.remove('hidden-player');
+        state.playerVisible = true;
+    }
+}
+
+// Tell the service worker to pause/resume background downloads
+function sendSyncMessage(type) {
+    if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+        navigator.serviceWorker.controller.postMessage({ type });
+    }
+}
+
+function updateMediaSession() {
+    if (!('mediaSession' in navigator)) return;
+
+    if (!state.currentSong) {
+        navigator.mediaSession.metadata = null;
+        navigator.mediaSession.playbackState = 'none';
+        document.title = 'eSound';
+        return;
+    }
+
+    const song = state.currentSong;
+    const title = song.title || 'Unknown Title';
+    const artist = song.artist || 'Unknown Artist';
+
+    // Update page title — some Bluetooth receivers fall back to this
+    document.title = `${title} — ${artist}`;
+
+    // Build artwork array with multiple sizes for maximum compatibility.
+    // Car head units and Bluetooth receivers are picky about which sizes
+    // they accept — providing a range covers most devices.
+    let artworkSrc = song.thumbnail || '';
+    if (!artworkSrc && song.youtube_id) {
+        artworkSrc = `https://img.youtube.com/vi/${song.youtube_id}/mqdefault.jpg`;
+    }
+    const artwork = artworkSrc ? [
+        { src: artworkSrc, sizes: '96x96',   type: 'image/jpeg' },
+        { src: artworkSrc, sizes: '128x128', type: 'image/jpeg' },
+        { src: artworkSrc, sizes: '192x192', type: 'image/jpeg' },
+        { src: artworkSrc, sizes: '256x256', type: 'image/jpeg' },
+        { src: artworkSrc, sizes: '384x384', type: 'image/jpeg' },
+        { src: artworkSrc, sizes: '512x512', type: 'image/jpeg' }
+    ] : [];
+
+    navigator.mediaSession.metadata = new MediaMetadata({
+        title,
+        artist,
+        album: 'eSound',
+        artwork
+    });
+
+    // Explicitly set playback state — many Bluetooth receivers only show
+    // metadata when this is actively set rather than relying on autoplay
+    navigator.mediaSession.playbackState = state.isPlaying ? 'playing' : 'paused';
+}
+
+function setupMediaSessionHandlers() {
+    if (!('mediaSession' in navigator)) return;
+
+    navigator.mediaSession.setActionHandler('play', () => {
+        state.audio.play().catch(e => console.error(e));
+        state.isPlaying = true;
+        updatePlayButtonUI();
+        updateLibraryPlayingState();
+        navigator.mediaSession.playbackState = 'playing';
+    });
+    navigator.mediaSession.setActionHandler('pause', () => {
+        state.audio.pause();
+        state.isPlaying = false;
+        updatePlayButtonUI();
+        updateLibraryPlayingState();
+        navigator.mediaSession.playbackState = 'paused';
+    });
+    navigator.mediaSession.setActionHandler('previoustrack', playPrev);
+    navigator.mediaSession.setActionHandler('nexttrack', playNext);
+    navigator.mediaSession.setActionHandler('stop', () => {
+        state.audio.pause();
+        state.audio.currentTime = 0;
+        state.isPlaying = false;
+        updatePlayButtonUI();
+        updateLibraryPlayingState();
+        navigator.mediaSession.playbackState = 'none';
+        document.title = 'eSound';
+    });
+
+    // Seek support — lets the car scrub/jump within the track
+    navigator.mediaSession.setActionHandler('seekto', (details) => {
+        if (details.seekTime != null && isFinite(state.audio.duration)) {
+            state.audio.currentTime = details.seekTime;
+            updateProgress();
+            if (navigator.mediaSession.setPositionState) {
+                try {
+                    navigator.mediaSession.setPositionState({
+                        duration: state.audio.duration,
+                        playbackRate: state.audio.playbackRate,
+                        position: state.audio.currentTime
+                    });
+                } catch (e) {}
+            }
+        }
+    });
+
+    // NOTE: seekforward / seekbackward handlers are intentionally NOT
+    // registered. On iOS Safari, registering them causes the lock screen
+    // to show 15-second skip buttons instead of previous/next track
+    // buttons. The seekto handler above still allows scrubbing via the
+    // progress bar on devices that support it.
+}
+
+function playSong(index) {
+    if (index < 0 || index >= state.songs.length) return;
+    
+    state.currentIndex = index;
+    state.currentSong = state.songs[index];
+    
+    // Pause background downloads while streaming to avoid bandwidth starvation
+    sendSyncMessage('PAUSE_SYNC');
+
+    // Update Audio Element
+    if (state.currentSong.filename) {
+        state.audio.src = `/audio/${state.currentSong.filename}`;
+    } else {
+        // Fallback or error
+        showToast('Audio file not found', 'error');
+        return;
+    }
+    
+    updateMediaSession();
+    state.audio.play()
+        .then(() => {
+            state.isPlaying = true;
+            updatePlayButtonUI();
+            updatePlayerUI();
+            updateLibraryPlayingState();
+            showPlayerBar();
+            updateMediaSession();
+        })
+        .catch(err => {
+            console.error(err);
+            showToast('Error playing audio', 'error');
+            state.isPlaying = false;
+            updatePlayButtonUI();
+        });
+}
+
+function togglePlay() {
+    if (!state.currentSong && state.songs.length > 0) {
+        // If nothing playing, play first song
+        playSong(0);
+        return;
+    }
+    
+    if (!state.currentSong) return;
+    
+    if (state.isPlaying) {
+        state.audio.pause();
+        state.isPlaying = false;
+    } else {
+        state.audio.play().catch(e => console.error(e));
+        state.isPlaying = true;
+    }
+    
+    updateMediaSession();
+    updatePlayButtonUI();
+    updateLibraryPlayingState();
+}
+
+function playNext() {
+    if (state.songs.length === 0) return;
+    
+    let nextIndex;
+    if (state.shuffleMode) {
+        // Find current position in shuffle queue
+        const currentPos = state.shuffleQueue.indexOf(state.currentIndex);
+        if (currentPos !== -1 && currentPos < state.shuffleQueue.length - 1) {
+            nextIndex = state.shuffleQueue[currentPos + 1];
+        } else {
+            // Reached end of shuffle queue or not found, reshuffle and start over
+            updateShuffleQueue();
+            nextIndex = state.shuffleQueue[0];
+        }
+    } else {
+        nextIndex = (state.currentIndex + 1) % state.songs.length;
+    }
+    
+    playSong(nextIndex);
+}
+
+function playPrev() {
+    if (state.songs.length === 0) return;
+    
+    // If we're more than 3 seconds in, just restart current song
+    if (state.audio.currentTime > 3) {
+        state.audio.currentTime = 0;
+        return;
+    }
+    
+    let prevIndex;
+    if (state.shuffleMode) {
+        const currentPos = state.shuffleQueue.indexOf(state.currentIndex);
+        if (currentPos > 0) {
+            prevIndex = state.shuffleQueue[currentPos - 1];
+        } else {
+            prevIndex = state.shuffleQueue[state.shuffleQueue.length - 1];
+        }
+    } else {
+        prevIndex = state.currentIndex - 1;
+        if (prevIndex < 0) prevIndex = state.songs.length - 1;
+    }
+    
+    playSong(prevIndex);
+}
+
+function toggleShuffle() {
+    state.shuffleMode = !state.shuffleMode;
+    
+    if (state.shuffleMode) {
+        DOM.player.btnShuffle.classList.add('active');
+        DOM.player.btnMode.classList.remove('active');
+        DOM.fsPlayer.btnShuffle.classList.add('active');
+        DOM.fsPlayer.btnMode.classList.remove('active');
+        updateShuffleQueue();
+        showToast('Shuffle enabled', 'info');
+    } else {
+        DOM.player.btnShuffle.classList.remove('active');
+        DOM.player.btnMode.classList.add('active');
+        DOM.fsPlayer.btnShuffle.classList.remove('active');
+        DOM.fsPlayer.btnMode.classList.add('active');
+        showToast('Sequential play enabled', 'info');
+    }
+}
+
+function updateShuffleQueue() {
+    if (state.songs.length === 0) {
+        state.shuffleQueue = [];
+        return;
+    }
+    
+    // Create array of indices
+    let indices = Array.from({length: state.songs.length}, (_, i) => i);
+    
+    // Remove current index if it exists
+    if (state.currentIndex !== -1) {
+        indices = indices.filter(i => i !== state.currentIndex);
+    }
+    
+    // Fisher-Yates shuffle
+    for (let i = indices.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [indices[i], indices[j]] = [indices[j], indices[i]];
+    }
+    
+    // Prepend current index if exists
+    if (state.currentIndex !== -1) {
+        indices.unshift(state.currentIndex);
+    }
+    
+    state.shuffleQueue = indices;
+}
+
+// --- Player UI Updates ---
+
+function updatePlayButtonUI() {
+    const icon = state.isPlaying ? icons.pause : icons.play;
+    DOM.player.btnPlay.innerHTML = icon;
+    DOM.fsPlayer.btnPlay.innerHTML = icon;
+}
+
+function updatePlayerUI() {
+    if (!state.currentSong) return;
+    
+    const title = state.currentSong.title || 'Unknown Title';
+    const artist = state.currentSong.artist || 'Unknown Artist';
+
+    DOM.player.title.textContent = title;
+    DOM.player.artist.textContent = artist;
+    DOM.fsPlayer.title.textContent = title;
+    DOM.fsPlayer.artist.textContent = artist;
+    
+    // Thumb
+    let thumbSrc = '';
+    if (state.currentSong.thumbnail) thumbSrc = state.currentSong.thumbnail;
+    else if (state.currentSong.youtube_id) thumbSrc = `https://img.youtube.com/vi/${state.currentSong.youtube_id}/mqdefault.jpg`;
+    
+    if (thumbSrc) {
+        DOM.player.thumb.src = thumbSrc;
+        DOM.player.thumb.style.display = 'block';
+        DOM.player.thumbFallback.style.display = 'none';
+
+        DOM.fsPlayer.thumb.src = thumbSrc;
+        DOM.fsPlayer.thumb.style.display = 'block';
+        DOM.fsPlayer.thumbFallback.style.display = 'none';
+        DOM.fsPlayer.backdrop.style.setProperty('--fs-backdrop-image', `url("${thumbSrc}")`);
+    } else {
+        DOM.player.thumb.style.display = 'none';
+        DOM.player.thumbFallback.style.display = 'flex';
+
+        DOM.fsPlayer.thumb.style.display = 'none';
+        DOM.fsPlayer.thumbFallback.style.display = 'flex';
+        DOM.fsPlayer.backdrop.style.setProperty('--fs-backdrop-image', 'none');
+    }
+}
+
+function updateLibraryPlayingState() {
+    // Remove active classes from all
+    document.querySelectorAll('.song-item').forEach(el => {
+        el.classList.remove('active', 'is-playing');
+    });
+    
+    if (state.currentIndex === -1) return;
+    
+    // Add to current
+    const currentEl = document.querySelector(`.song-item[data-index="${state.currentIndex}"]`);
+    if (currentEl) {
+        currentEl.classList.add('active');
+        if (state.isPlaying) {
+            currentEl.classList.add('is-playing');
+        }
+    }
+}
+
+function updateProgress() {
+    if (!state.audio.duration) return;
+    
+    const percent = (state.audio.currentTime / state.audio.duration) * 100;
+    const currentText = formatTime(state.audio.currentTime);
+
+    DOM.player.progressBar.style.width = `${percent}%`;
+    DOM.player.timeCurrent.textContent = currentText;
+
+    DOM.fsPlayer.progressBar.style.width = `${percent}%`;
+    DOM.fsPlayer.timeCurrent.textContent = currentText;
+}
+
+function updateVolumeSliderCSS(val) {
+    const bg = `linear-gradient(to right, var(--accent) ${val}%, rgba(255,255,255,0.1) ${val}%)`;
+    DOM.player.volumeSlider.style.background = bg;
+    DOM.fsPlayer.volumeSlider.style.background = bg;
+}
+
+// --- Downloads & API ---
+
+async function performYTSearch() {
+    const query = DOM.search.input.value.trim();
+    if (!query) return;
+    
+    const source = state.searchSource || 'ytmusic';
+
+    DOM.search.loading.classList.remove('hidden');
+    DOM.search.results.innerHTML = '';
+    
+    try {
+        const res = await fetch(`/api/search?q=${encodeURIComponent(query)}&source=${source}`);
+        if (!res.ok) throw new Error('Search failed');
+        const data = await res.json();
+        
+        if (!data.results || data.results.length === 0) {
+            renderEmptyState(DOM.search.results, `No results found on ${source === 'ytmusic' ? 'YouTube Music' : 'YouTube'}.`);
+            return;
+        }
+        
+        data.results.forEach(item => {
+            const card = document.createElement('div');
+            card.className = 'search-result-card';
+            const vidUrl = item.url || `https://youtube.com/watch?v=${item.id}`;
+            card.innerHTML = `
+                <div class="card-thumb-wrapper">
+                    <img class="card-thumb" src="${item.thumbnail || `https://img.youtube.com/vi/${item.id}/mqdefault.jpg`}" alt="${escapeHtml(item.title)}">
+                    ${item.duration ? `<span class="card-duration">${item.duration}</span>` : ''}
+                </div>
+                <div class="card-info">
+                    <div class="card-title">${escapeHtml(item.title)}</div>
+                    <div class="card-channel">${escapeHtml(item.channel || 'YouTube')}</div>
+                    <div class="card-actions">
+                        <button class="primary-btn small play-btn-card" data-url="${vidUrl}">
+                            Play
+                        </button>
+                        <button class="primary-btn small dl-btn" data-url="${vidUrl}">
+                            Save
+                        </button>
+                    </div>
+                </div>
+            `;
+            
+            card.querySelector('.play-btn-card').addEventListener('click', (e) => {
+                const btn = e.currentTarget;
+                const originalText = btn.textContent;
+                btn.textContent = '...';
+                playPreview(btn.dataset.url, item).finally(() => {
+                    btn.textContent = originalText;
+                });
+            });
+
+            card.querySelector('.dl-btn').addEventListener('click', (e) => {
+                const btn = e.currentTarget;
+                btn.disabled = true;
+                btn.textContent = 'Downloading...';
+                downloadURL(btn.dataset.url).then(success => {
+                    if (success) {
+                        btn.textContent = 'Downloaded';
+                        btn.style.background = 'var(--success)';
+                    } else {
+                        btn.disabled = false;
+                        btn.textContent = 'Retry';
+                    }
+                });
+            });
+            
+            DOM.search.results.appendChild(card);
+        });
+        
+    } catch (err) {
+        console.error(err);
+        showToast('Search error', 'error');
+        renderEmptyState(DOM.search.results, 'An error occurred while searching.');
+    } finally {
+        DOM.search.loading.classList.add('hidden');
+    }
+}
+
+async function playPreview(url, item, forceRefresh = false) {
+    showToast('Loading preview...', 'info');
+    try {
+        const query = forceRefresh
+            ? `url=${encodeURIComponent(url)}&refresh=true`
+            : `url=${encodeURIComponent(url)}`;
+        const res = await fetch(`/api/stream-url?${query}`);
+        if (!res.ok) throw new Error('Could not get stream URL');
+        const data = await res.json();
+
+        const tempSong = {
+            id: 'preview',
+            title: data.title || item.title,
+            artist: data.artist || item.channel || 'Preview',
+            thumbnail: data.thumbnail || item.thumbnail,
+            duration: data.duration,
+            isPreview: true
+        };
+
+        state.currentSong = tempSong;
+        state.currentIndex = -1; 
+        
+        updateMediaSession();
+        state.audio.src = data.streamUrl;
+        state.audio.play().then(() => {
+            state.isPlaying = true;
+            updatePlayButtonUI();
+            updatePlayerUI();
+            updateLibraryPlayingState();
+            showPlayerBar();
+            updateMediaSession();
+        }).catch(err => {
+            // A cached stream URL can occasionally expire early or get
+            // rejected by YouTube. If this was a cached response, retry
+            // once with a fresh yt-dlp lookup before giving up.
+            if (data.cached && !forceRefresh) {
+                console.warn('Cached stream URL failed, retrying with a fresh one...', err);
+                playPreview(url, item, true);
+                return;
+            }
+            console.error(err);
+            showToast('Error playing preview', 'error');
+        });
+
+    } catch (err) {
+        console.error(err);
+        showToast('Error loading preview', 'error');
+    }
+}
+
+async function performDownload() {
+    const url = DOM.download.input.value.trim();
+    if (!url) return;
+    
+    DOM.download.btn.disabled = true;
+    DOM.download.btn.textContent = 'Downloading...';
+    DOM.download.status.className = 'status-message hidden';
+    
+    const success = await downloadURL(url);
+    
+    DOM.download.btn.disabled = false;
+    DOM.download.btn.textContent = 'Download Audio';
+    
+    if (success) {
+        DOM.download.input.value = '';
+    }
+}
+
+async function downloadURL(url) {
+    try {
+        const res = await authFetch('/api/download', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url })
+        });
+        if (!res) return false;
+        
+        const data = await res.json();
+        
+        if (res.ok) {
+            if (data.alreadyExists) {
+                showToast('Song already exists in library', 'info');
+            } else {
+                showToast('Downloaded successfully!', 'success');
+                addRecentDownload(data.song);
+                // Refresh library silently
+                fetchLibrary();
+            }
+            return true;
+        } else {
+            throw new Error(data.error || 'Download failed');
+        }
+    } catch (err) {
+        console.error(err);
+        showToast(err.message || 'Download failed', 'error');
+        return false;
+    }
+}
+
+function addRecentDownload(song) {
+    if (!song) return;
+    
+    const container = DOM.download.recent;
+    // Remove empty state if present
+    const emptyState = container.querySelector('.empty-state');
+    if (emptyState) emptyState.remove();
+    
+    const item = document.createElement('div');
+    item.className = 'song-item';
+    
+    let thumbHtml = `<div class="thumb-fallback">${icons.musicNote}</div>`;
+    if (song.thumbnail) {
+        thumbHtml = `<img class="thumb" src="${song.thumbnail}" onerror="this.outerHTML='<div class=\\'thumb-fallback\\'>${icons.musicNote}</div>'">`;
+    }
+    
+    item.innerHTML = `
+        ${thumbHtml}
+        <div class="song-info-container">
+            <div class="title">${escapeHtml(song.title || 'Unknown')}</div>
+            <div class="artist">Downloaded just now</div>
+        </div>
+        <button class="primary-btn small" onclick="switchView('library'); playSongById('${song.id}')">Play</button>
+    `;
+    
+    container.prepend(item);
+}
+
+// Helper to play a newly downloaded song
+window.playSongById = function(id) {
+    const index = state.songs.findIndex(s => s.id === id || s.id == id); // loose equal for safety
+    if (index !== -1) {
+        playSong(index);
+    }
+};
+
+async function deleteSong(id) {
+    try {
+        const res = await authFetch(`/api/songs/${id}`, { method: 'DELETE' });
+        if (!res || !res.ok) throw new Error('Delete failed');
+        
+        showToast('Song deleted', 'success');
+        
+        // If playing the deleted song, stop it
+        if (state.currentSong && (state.currentSong.id === id || state.currentSong.id == id)) {
+            state.audio.pause();
+            state.isPlaying = false;
+            state.currentSong = null;
+            state.currentIndex = -1;
+            DOM.player.bar.classList.add('hidden-player');
+            state.playerVisible = false;
+        }
+        
+        // Refresh
+        fetchLibrary();
+    } catch (err) {
+        console.error(err);
+        showToast('Failed to delete song', 'error');
+    }
+}
+
+// --- Utilities ---
+
+function formatTime(seconds) {
+    if (isNaN(seconds) || seconds < 0) return '0:00';
+    const mins = Math.floor(seconds / 60);
+    const secs = Math.floor(seconds % 60);
+    return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
+function escapeHtml(unsafe) {
+    if (!unsafe) return '';
+    return unsafe
+         .replace(/&/g, "&amp;")
+         .replace(/</g, "&lt;")
+         .replace(/>/g, "&gt;")
+         .replace(/"/g, "&quot;")
+         .replace(/'/g, "&#039;");
+}
+
+function showToast(message, type = 'info') {
+    const toast = document.createElement('div');
+    toast.className = `toast ${type}`;
+    toast.textContent = message;
+    
+    DOM.toastContainer.appendChild(toast);
+    
+    // Trigger animation
+    setTimeout(() => toast.classList.add('show'), 10);
+    
+    // Remove after 4s
+    setTimeout(() => {
+        toast.classList.remove('show');
+        setTimeout(() => toast.remove(), 300);
+    }, 4000);
+}
+
+// Start app
+// Flip the menu upward when it would overflow the viewport bottom
+function positionDropdown(dropdown) {
+    dropdown.classList.remove('flip-up');
+    const rect = dropdown.getBoundingClientRect();
+    if (rect.bottom > window.innerHeight - 8) dropdown.classList.add('flip-up');
+}
+
+// Close song menus when clicking anywhere outside
+document.addEventListener('click', () => {
+    document.querySelectorAll('.song-menu-dropdown.open').forEach(d => d.classList.remove('open'));
+});
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') document.querySelectorAll('.song-menu-dropdown.open').forEach(d => d.classList.remove('open'));
+});
+window.addEventListener('scroll', () => {
+    document.querySelectorAll('.song-menu-dropdown.open').forEach(d => d.classList.remove('open'));
+}, true);
+
+document.addEventListener('DOMContentLoaded', init);
+
+// ─── Playlist Logic ──────────────────────────────────────────────────────────
+
+async function fetchPlaylists() {
+    try {
+        const res = await authFetch('/api/playlists');
+        if (!res || !res.ok) throw new Error('Failed');
+        const data = await res.json();
+        state.playlists = data.playlists || [];
+        await idb.savePlaylists(state.playlists);
+        renderSidebarPlaylists();
+    } catch (err) {
+        console.error('Failed to fetch playlists', err);
+        try {
+            const cachedPlaylists = await idb.getPlaylists();
+            if (cachedPlaylists) {
+                state.playlists = cachedPlaylists;
+                renderSidebarPlaylists();
+            }
+        } catch (e) {}
+    }
+}
+
+function renderSidebarPlaylists() {
+    const container = document.getElementById('sidebar-playlist-list');
+    if (!container) return;
+    container.innerHTML = '';
+
+    if (state.playlists.length === 0) {
+        container.innerHTML = '<div class="sidebar-playlists-empty">No playlists yet</div>';
+        return;
+    }
+
+    state.playlists.forEach(pl => {
+        const item = document.createElement('div');
+        item.className = 'sidebar-playlist-item' + (state.currentPlaylistId === pl.id ? ' active' : '');
+        item.innerHTML = `
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+            <span class="sidebar-playlist-name">${escapeHtml(pl.name)}</span>
+            <span class="sidebar-playlist-count">${pl.song_count || 0}</span>
+        `;
+        item.addEventListener('click', () => {
+            closeMobileSidebar();
+            openPlaylist(pl.id, pl.name);
+        });
+        container.appendChild(item);
+    });
+}
+
+async function openPlaylist(playlistId, playlistName) {
+    state.currentPlaylistId = playlistId;
+
+    // Highlight in sidebar
+    renderSidebarPlaylists();
+
+    // Show playlist view
+    document.querySelectorAll('.view').forEach(v => v.classList.add('hidden-view'));
+    const view = document.getElementById('view-playlist');
+    view.classList.remove('hidden-view');
+    document.getElementById('playlist-view-name').textContent = playlistName || 'Playlist';
+
+    // Deactivate nav buttons
+    document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+
+    // Load songs
+    try {
+        const res = await authFetch(`/api/playlists/${playlistId}/songs`);
+        if (!res || !res.ok) throw new Error('Failed');
+        const data = await res.json();
+        const songs = data.songs || [];
+        await idb.savePlaylistSongs(playlistId, songs);
+        renderPlaylistSongs(songs, playlistId);
+    } catch (err) {
+        console.error(err);
+        try {
+            const cachedSongs = await idb.getPlaylistSongs(playlistId);
+            if (cachedSongs) {
+                renderPlaylistSongs(cachedSongs, playlistId);
+                showToast('Offline — showing cached playlist', 'info');
+            } else {
+                showToast('Could not load playlist', 'error');
+            }
+        } catch (e) {
+            showToast('Could not load playlist', 'error');
+        }
+    }
+}
+
+function renderPlaylistSongs(songs, playlistId) {
+    const container = document.getElementById('playlist-song-list');
+    container.innerHTML = '';
+
+    if (songs.length === 0) {
+        container.innerHTML = '<div class="empty-state small" style="padding:32px 0">No songs in this playlist yet.<br>Use the ⋮ menu beside any song to add.</div>';
+        return;
+    }
+
+    songs.forEach((song, index) => {
+        const item = document.createElement('div');
+        item.className = 'song-item';
+
+        let thumbHtml = `<div class="thumb-fallback">${icons.musicNote}</div>`;
+        if (song.thumbnail) {
+            thumbHtml = `<img class="thumb" src="${song.thumbnail}" alt="" onerror="this.outerHTML='<div class=\\'thumb-fallback\\'>${icons.musicNote}</div>'">`;
+        } else if (song.youtube_id) {
+            thumbHtml = `<img class="thumb" src="https://img.youtube.com/vi/${song.youtube_id}/mqdefault.jpg" alt="" onerror="this.outerHTML='<div class=\\'thumb-fallback\\'>${icons.musicNote}</div>'">`;
+        }
+
+        item.innerHTML = `
+            <div class="offline-sync-indicator" data-filename="${song.filename}" style="width:16px; height:16px; display:flex; align-items:center; justify-content:center; margin-right:8px; flex-shrink:0;"></div>
+            ${thumbHtml}
+            <div class="song-info-container">
+                <div class="title">${escapeHtml(song.title || 'Unknown Title')}</div>
+                <div class="artist">${escapeHtml(song.artist || 'Unknown Artist')}</div>
+            </div>
+            <div class="duration">${formatTime(song.duration || 0)}</div>
+            <div class="song-menu-wrapper">
+                <button class="song-menu-btn" title="More options">
+                    <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>
+                </button>
+                <div class="song-menu-dropdown">
+                    <button class="song-menu-item remove-from-pl-action">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                        <span>Remove from playlist</span>
+                    </button>
+                </div>
+            </div>
+        `;
+
+        item.addEventListener('click', (e) => {
+            if (e.target.closest('.song-menu-wrapper')) return;
+            // Play from playlist queue
+            state.songs = songs;
+            state.shuffleQueue = [];
+            playSong(index);
+        });
+
+        const menuBtn = item.querySelector('.song-menu-btn');
+        const dropdown = item.querySelector('.song-menu-dropdown');
+        menuBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            document.querySelectorAll('.song-menu-dropdown.open').forEach(d => { if (d !== dropdown) d.classList.remove('open'); });
+            const willOpen = !dropdown.classList.contains('open');
+            dropdown.classList.toggle('open', willOpen);
+            if (willOpen) positionDropdown(dropdown);
+        });
+
+        item.querySelector('.remove-from-pl-action').addEventListener('click', async (e) => {
+            e.stopPropagation();
+            dropdown.classList.remove('open');
+            try {
+                await authFetch(`/api/playlists/${playlistId}/songs/${song.id}`, { method: 'DELETE' });
+                showToast('Removed from playlist', 'success');
+                openPlaylist(playlistId, document.getElementById('playlist-view-name').textContent);
+                fetchPlaylists();
+            } catch (err) {
+                showToast('Could not remove song', 'error');
+            }
+        });
+
+        container.appendChild(item);
+    });
+    updateSyncIndicators();
+}
+
+// ─── Add to Playlist Modal ───────────────────────────────────────────────────
+
+let modalTargetSongId = null;
+
+function openAddToPlaylistModal(songId) {
+    modalTargetSongId = songId;
+    renderModalPlaylists();
+    document.getElementById('playlist-modal').classList.remove('hidden');
+    document.getElementById('new-playlist-name').value = '';
+}
+
+function closeAddToPlaylistModal() {
+    document.getElementById('playlist-modal').classList.add('hidden');
+    modalTargetSongId = null;
+}
+
+function renderModalPlaylists() {
+    const container = document.getElementById('modal-playlist-list');
+    container.innerHTML = '';
+
+    if (state.playlists.length === 0) {
+        container.innerHTML = '<div class="modal-empty">No playlists yet. Create one below.</div>';
+        return;
+    }
+
+    state.playlists.forEach(pl => {
+        const btn = document.createElement('button');
+        btn.className = 'modal-playlist-option';
+        btn.innerHTML = `
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+            <span>${escapeHtml(pl.name)}</span>
+            <span class="pl-count">${pl.song_count || 0} songs</span>
+        `;
+        btn.addEventListener('click', () => addSongToPlaylistAndClose(pl.id, pl.name));
+        container.appendChild(btn);
+    });
+}
+
+async function addSongToPlaylistAndClose(playlistId, playlistName) {
+    if (!modalTargetSongId) return;
+    try {
+        const res = await authFetch(`/api/playlists/${playlistId}/songs`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ songId: modalTargetSongId })
+        });
+        if (!res || !res.ok) throw new Error('Failed');
+        showToast(`Added to "${playlistName}"`, 'success');
+        closeAddToPlaylistModal();
+        fetchPlaylists();
+        // Refresh playlist view if currently open
+        if (state.currentPlaylistId === playlistId) {
+            openPlaylist(playlistId, playlistName);
+        }
+    } catch (err) {
+        showToast('Could not add to playlist', 'error');
+    }
+}
+
+// Wire up modal & playlist UI events
+document.addEventListener('DOMContentLoaded', () => {
+    // Close modal
+    document.getElementById('playlist-modal-close').addEventListener('click', closeAddToPlaylistModal);
+    document.getElementById('playlist-modal').addEventListener('click', (e) => {
+        if (e.target === document.getElementById('playlist-modal')) closeAddToPlaylistModal();
+    });
+
+    // Create new playlist & add from modal
+    document.getElementById('modal-create-playlist-btn').addEventListener('click', async () => {
+        const name = document.getElementById('new-playlist-name').value.trim();
+        if (!name) return;
+        try {
+            const res = await authFetch('/api/playlists', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name })
+            });
+            if (!res || !res.ok) throw new Error('Failed');
+            const data = await res.json();
+            state.playlists.unshift(data.playlist);
+            renderSidebarPlaylists();
+            await addSongToPlaylistAndClose(data.playlist.id, data.playlist.name);
+        } catch (err) {
+            showToast('Could not create playlist', 'error');
+        }
+    });
+
+    // New playlist button in sidebar
+    document.getElementById('new-playlist-btn').addEventListener('click', async () => {
+        const name = prompt('Playlist name:');
+        if (!name || !name.trim()) return;
+        try {
+            const res = await authFetch('/api/playlists', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: name.trim() })
+            });
+            if (!res || !res.ok) throw new Error('Failed');
+            const data = await res.json();
+            state.playlists.unshift(data.playlist);
+            renderSidebarPlaylists();
+            showToast(`Playlist "${name.trim()}" created`, 'success');
+        } catch (err) {
+            showToast('Could not create playlist', 'error');
+        }
+    });
+
+    // Back button in playlist view
+    document.getElementById('playlist-back-btn').addEventListener('click', () => {
+        state.currentPlaylistId = null;
+        renderSidebarPlaylists();
+        switchView('library');
+    });
+
+    // Delete playlist button
+    document.getElementById('delete-playlist-btn').addEventListener('click', async () => {
+        const name = document.getElementById('playlist-view-name').textContent;
+        if (!confirm(`Delete playlist "${name}"? Songs will not be deleted.`)) return;
+        try {
+            await authFetch(`/api/playlists/${state.currentPlaylistId}`, { method: 'DELETE' });
+            showToast('Playlist deleted', 'success');
+            state.playlists = state.playlists.filter(p => p.id !== state.currentPlaylistId);
+            state.currentPlaylistId = null;
+            renderSidebarPlaylists();
+            switchView('library');
+        } catch (err) {
+            showToast('Could not delete playlist', 'error');
+        }
+    });
+});

@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>eSound</title>
+    <!-- Google Fonts: Inter -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="styles.css">
+    <script src="app.js" defer></script>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22currentColor%22 stroke-width=%222%22><path d=%22M9 18V5l12-2v13%22/><circle cx=%226%22 cy=%2218%22 r=%223%22/><circle cx=%2218%22 cy=%2216%22 r=%223%22/></svg>">
+
+    <!-- PWA -->
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#09090f">
+    <link rel="apple-touch-icon" href="icon-192.png">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="eSound">
+    <meta name="mobile-web-app-capable" content="yes">
+</head>
+<body>
+    <div id="toast-container"></div>
+    
+    <!-- Auth Screen -->
+    <div id="auth-screen">
+        <div class="auth-card">
+            <div class="auth-logo"><span>e</span>Sound</div>
+            <p class="auth-tagline">Your personal music library</p>
+
+            <div class="auth-tabs">
+                <button class="auth-tab active" id="tab-login">Sign In</button>
+                <button class="auth-tab" id="tab-signup">Sign Up</button>
+            </div>
+
+            <!-- Login Form -->
+            <form class="auth-form" id="login-form">
+                <div class="auth-field">
+                    <label>Email or Username</label>
+                    <input type="text" id="login-username" placeholder="email or username" autocomplete="username" required>
+                </div>
+                <div class="auth-field">
+                    <label>Password</label>
+                    <input type="password" id="login-password" placeholder="••••••••" autocomplete="current-password" required>
+                </div>
+                <div id="login-error" class="auth-error"></div>
+                <button type="submit" class="auth-submit" id="login-btn">Sign In</button>
+            </form>
+
+            <!-- Signup Form -->
+            <form class="auth-form hidden" id="signup-form">
+                <div class="auth-field">
+                    <label>Username</label>
+                    <input type="text" id="signup-username" placeholder="choose a username" autocomplete="username" required>
+                </div>
+                <div class="auth-field">
+                    <label>Email</label>
+                    <input type="email" id="signup-email" placeholder="your@email.com" autocomplete="email" required>
+                </div>
+                <div class="auth-field">
+                    <label>Password</label>
+                    <input type="password" id="signup-password" placeholder="min 6 characters" autocomplete="new-password" required>
+                </div>
+                <div id="signup-error" class="auth-error"></div>
+                <button type="submit" class="auth-submit" id="signup-btn">Create Account</button>
+            </form>
+        </div>
+    </div>
+
+    <div id="app" class="hidden">
+        <!-- Sidebar overlay for mobile -->
+        <div class="sidebar-overlay" id="sidebar-overlay"></div>
+        
+        <aside class="sidebar" id="sidebar">
+            <div class="sidebar-header">
+                <span class="logo"><span>e</span>Sound</span>
+                <button class="close-sidebar" id="close-sidebar">
+                    <svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'><line x1='18' y1='6' x2='6' y2='18'/><line x1='6' y1='6' x2='18' y2='18'/></svg>
+                </button>
+            </div>
+            <nav class="sidebar-nav">
+                <button class="nav-btn active" data-view="library">
+                    <svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' class="nav-icon"><path d='M9 18V5l12-2v13'/><circle cx='6' cy='18' r='3'/><circle cx='18' cy='16' r='3'/></svg>
+                    Library
+                </button>
+                <button class="nav-btn" data-view="search">
+                    <svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' class="nav-icon"><circle cx='11' cy='11' r='8'/><path d='M21 21l-4.35-4.35'/></svg>
+                    Discover
+                </button>
+                <button class="nav-btn" data-view="download">
+                    <svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' class="nav-icon"><path d='M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4'/><polyline points='7 10 12 15 17 10'/><line x1='12' y1='15' x2='12' y2='3'/></svg>
+                    Download
+                </button>
+            </nav>
+            <!-- Playlists section in sidebar -->
+            <div class="sidebar-playlists">
+                <div class="sidebar-playlists-header">
+                    <span>Playlists</span>
+                    <button id="new-playlist-btn" class="new-playlist-btn" title="New playlist">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                    </button>
+                </div>
+                <div id="sidebar-playlist-list" class="sidebar-playlist-list">
+                    <!-- Populated by JS -->
+                </div>
+            </div>
+            <div class="sidebar-footer">
+                <div class="user-info">
+                    <div class="user-avatar" id="user-avatar">?</div>
+                    <div class="user-details">
+                        <div class="user-name" id="user-name">Loading...</div>
+                        <span id="song-count" class="user-song-count">0 songs</span>
+                    </div>
+                    <button class="logout-btn" id="logout-btn" title="Sign out">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+                    </button>
+                </div>
+            </div>
+        </aside>
+
+        <main class="main">
+            <header class="mobile-header">
+                <button class="menu-btn" id="menu-btn">
+                    <svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'><line x1='3' y1='12' x2='21' y2='12'/><line x1='3' y1='6' x2='21' y2='6'/><line x1='3' y1='18' x2='21' y2='18'/></svg>
+                </button>
+                <span class="logo"><span>e</span>Sound</span>
+                <div style="width: 24px"></div><!-- Balancer -->
+            </header>
+
+            <div id="view-library" class="view active">
+                <div class="view-header">
+                    <h1>Your Library</h1>
+                    <div class="library-controls">
+                        <div class="search-box">
+                            <svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'><circle cx='11' cy='11' r='8'/><path d='M21 21l-4.35-4.35'/></svg>
+                            <input type="text" id="library-search" placeholder="Search library...">
+                        </div>
+                        <div class="sort-controls">
+                            <button class="sort-btn active" data-sort="recent">Recent</button>
+                            <button class="sort-btn" data-sort="oldest">Oldest</button>
+                            <button class="sort-btn" data-sort="alpha">A-Z</button>
+                        </div>
+                    </div>
+                </div>
+                <div id="library-loading" class="loading-indicator hidden">
+                    <div class="spinner"></div>
+                </div>
+                <div id="song-list" class="song-list">
+                    <!-- Populated by JS -->
+                </div>
+            </div>
+
+            <div id="view-search" class="view hidden-view">
+                <div class="view-header">
+                    <h1>Discover</h1>
+                    <div class="library-controls">
+                        <div class="search-box large">
+                            <svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'><circle cx='11' cy='11' r='8'/><path d='M21 21l-4.35-4.35'/></svg>
+                            <input type="text" id="yt-search" placeholder="Search...">
+                            <button id="yt-search-btn" class="primary-btn small">Search</button>
+                        </div>
+                        <div class="sort-controls" id="source-controls">
+                            <button class="sort-btn active" data-source="ytmusic">YouTube Music</button>
+                            <button class="sort-btn" data-source="yt">YouTube Video</button>
+                        </div>
+                    </div>
+                </div>
+                <div id="search-loading" class="loading-indicator hidden">
+                    <div class="spinner"></div>
+                </div>
+                <div id="search-results" class="search-results">
+                    <!-- Populated by JS -->
+                    <div class="empty-state">
+                        <svg class="empty-icon" viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.5'><circle cx='11' cy='11' r='8'/><path d='M21 21l-4.35-4.35'/></svg>
+                        <p>Search for songs, artists, or albums on YouTube</p>
+                    </div>
+                </div>
+            </div>
+
+            <div id="view-download" class="view hidden-view">
+                <div class="view-header">
+                    <h1>Download</h1>
+                </div>
+                <div class="download-container">
+                    <div class="download-form">
+                        <input type="text" id="url-input" placeholder="Paste YouTube URL...">
+                        <button id="download-btn" class="primary-btn">Download Audio</button>
+                    </div>
+                    <div id="download-status" class="status-message hidden"></div>
+                    <div class="recent-downloads-section">
+                        <h3>Recent Downloads</h3>
+                        <div id="recent-downloads" class="song-list">
+                            <div class="empty-state small">No recent downloads this session.</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Playlist Songs View -->
+            <div id="view-playlist" class="view hidden-view">
+                <div class="view-header">
+                    <div class="playlist-view-title">
+                        <button id="playlist-back-btn" class="icon-btn" title="Back">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+                        </button>
+                        <h1 id="playlist-view-name">Playlist</h1>
+                    </div>
+                    <button id="delete-playlist-btn" class="icon-btn danger-btn" title="Delete playlist">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/></svg>
+                    </button>
+                </div>
+                <div id="playlist-song-list" class="song-list"></div>
+            </div>
+        </main>
+
+        <div class="player-bar hidden-player" id="player-bar">
+            <div class="player-song-info">
+                <div class="player-thumb-wrapper">
+                    <img id="player-thumb" src="" alt="Thumbnail" style="display: none;">
+                    <div id="player-thumb-fallback" class="thumb-fallback">
+                        <svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'><path d='M9 18V5l12-2v13'/><circle cx='6' cy='18' r='3'/><circle cx='18' cy='16' r='3'/></svg>
+                    </div>
+                </div>
+                <div class="player-song-text">
+                    <div id="player-title">No song playing</div>
+                    <div id="player-artist">Unknown artist</div>
+                </div>
+            </div>
+            
+            <div class="player-controls">
+                <button id="btn-shuffle" class="icon-btn" title="Shuffle">
+                    <svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'><path d='M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5'/></svg>
+                </button>
+                <button id="btn-prev" class="icon-btn" title="Previous">
+                    <svg viewBox='0 0 24 24' fill='currentColor'><path d='M6 6h2v12H6zm3.5 6l8.5 6V6z'/></svg>
+                </button>
+                <button id="btn-play" class="icon-btn play-btn" title="Play">
+                    <!-- Default play icon -->
+                    <svg class="play-icon" viewBox='0 0 24 24' fill='currentColor'><path d='M8 5v14l11-7z'/></svg>
+                </button>
+                <button id="btn-next" class="icon-btn" title="Next">
+                    <svg viewBox='0 0 24 24' fill='currentColor'><path d='M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z'/></svg>
+                </button>
+                <button id="btn-mode" class="icon-btn active" title="Sequential Play">
+                    <svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'><path d='M17 1l4 4-4 4'/><path d='M3 11V9a4 4 0 014-4h14'/><path d='M7 23l-4-4 4-4'/><path d='M21 13v2a4 4 0 01-4 4H3'/></svg>
+                </button>
+            </div>
+            <div class="player-progress">
+                <span id="time-current">0:00</span>
+                <div class="progress-bar-container" id="progress-container">
+                    <div class="progress-bar" id="progress-bar">
+                        <div class="progress-handle"></div>
+                    </div>
+                </div>
+                <span id="time-total">0:00</span>
+            </div>
+            
+            <div class="player-right">
+                <div class="volume-control">
+                    <button id="btn-volume" class="icon-btn" title="Mute/Unmute">
+                        <svg class="vol-icon" viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'><path d='M11 5L6 9H2v6h4l5 4V5z'/><path d='M19.07 4.93a10 10 0 010 14.14M15.54 8.46a5 5 0 010 7.07'/></svg>
+                    </button>
+                    <input type="range" id="volume-slider" min="0" max="100" value="80" class="volume-slider">
+                </div>
+            </div>
+        </div>
+
+        <!-- Fullscreen Player -->
+        <div id="fullscreen-player" class="fullscreen-player hidden">
+            <div class="fs-backdrop" id="fs-backdrop"></div>
+            <div class="fs-content">
+                <div class="fs-header">
+                    <button id="fs-collapse-btn" class="icon-btn" title="Minimize">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+                    </button>
+                    <span class="fs-header-label">Now Playing</span>
+                    <span class="fs-header-spacer"></span>
+                </div>
+
+                <div class="fs-art-wrapper">
+                    <img id="fs-player-thumb" src="" alt="Thumbnail" style="display: none;">
+                    <div id="fs-player-thumb-fallback" class="thumb-fallback fs-thumb-fallback">
+                        <svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'><path d='M9 18V5l12-2v13'/><circle cx='6' cy='18' r='3'/><circle cx='18' cy='16' r='3'/></svg>
+                    </div>
+                </div>
+
+                <div class="fs-song-text">
+                    <div id="fs-player-title">No song playing</div>
+                    <div id="fs-player-artist">Unknown artist</div>
+                </div>
+
+                <div class="fs-progress">
+                    <span id="fs-time-current">0:00</span>
+                    <div class="progress-bar-container" id="fs-progress-container">
+                        <div class="progress-bar" id="fs-progress-bar">
+                            <div class="progress-handle"></div>
+                        </div>
+                    </div>
+                    <span id="fs-time-total">0:00</span>
+                </div>
+
+                <div class="fs-controls">
+                    <button id="fs-btn-shuffle" class="icon-btn" title="Shuffle">
+                        <svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'><path d='M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5'/></svg>
+                    </button>
+                    <button id="fs-btn-prev" class="icon-btn" title="Previous">
+                        <svg viewBox='0 0 24 24' fill='currentColor'><path d='M6 6h2v12H6zm3.5 6l8.5 6V6z'/></svg>
+                    </button>
+                    <button id="fs-btn-play" class="icon-btn play-btn fs-play-btn" title="Play">
+                        <svg class="play-icon" viewBox='0 0 24 24' fill='currentColor'><path d='M8 5v14l11-7z'/></svg>
+                    </button>
+                    <button id="fs-btn-next" class="icon-btn" title="Next">
+                        <svg viewBox='0 0 24 24' fill='currentColor'><path d='M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z'/></svg>
+                    </button>
+                    <button id="fs-btn-mode" class="icon-btn active" title="Sequential Play">
+                        <svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'><path d='M17 1l4 4-4 4'/><path d='M3 11V9a4 4 0 014-4h14'/><path d='M7 23l-4-4 4-4'/><path d='M21 13v2a4 4 0 01-4 4H3'/></svg>
+                    </button>
+                </div>
+
+                <div class="fs-volume-control">
+                    <button id="fs-btn-volume" class="icon-btn" title="Mute/Unmute">
+                        <svg class="vol-icon" viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'><path d='M11 5L6 9H2v6h4l5 4V5z'/><path d='M19.07 4.93a10 10 0 010 14.14M15.54 8.46a5 5 0 010 7.07'/></svg>
+                    </button>
+                    <input type="range" id="fs-volume-slider" min="0" max="100" value="80" class="volume-slider">
+                </div>
+            </div>
+        </div>
+
+        <!-- Add to Playlist Modal -->
+        <div id="playlist-modal" class="modal-overlay hidden">
+            <div class="modal-card">
+                <div class="modal-header">
+                    <h3>Add to Playlist</h3>
+                    <button id="playlist-modal-close" class="icon-btn">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                    </button>
+                </div>
+                <div id="modal-playlist-list" class="modal-playlist-list">
+                    <!-- Populated by JS -->
+                </div>
+                <div class="modal-new-playlist">
+                    <input type="text" id="new-playlist-name" placeholder="New playlist name..." maxlength="60">
+                    <button id="modal-create-playlist-btn" class="primary-btn small">Create & Add</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('sw.js').catch((err) => {
+                    console.warn('Service worker registration failed:', err);
+                });
+            });
+        }
+    </script>
+</body>
+</html>

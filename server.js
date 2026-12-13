@@ -1,0 +1,552 @@
+const express = require('express');
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const { v4: uuid } = require('uuid');
+const multer = require('multer');
+const youtubedl = require('youtube-dl-exec').create('/usr/local/bin/yt-dlp');
+const YouTube = require('youtube-sr').default;
+const YTMusic = require('ytmusic-api');
+const ytmusic = new YTMusic();
+const { execSync } = require('child_process');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+
+const db = require('./db');
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+const downloadsDir = path.join(__dirname, 'downloads');
+
+// ─── Stream URL Cache ─────────────────────────────────────────────────────────
+// Resolved YouTube stream URLs are valid for several hours. Caching them by
+// video ID avoids re-running yt-dlp (which is slow) on repeat plays of the
+// same track. TTL is kept conservative relative to YouTube's actual expiry
+// so we never hand out a stale/expired stream URL.
+const STREAM_CACHE_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
+const streamUrlCache = new Map(); // videoId -> { data, expiresAt }
+
+function extractVideoId(url) {
+  try {
+    const u = new URL(url);
+    if (u.hostname.includes('youtu.be')) {
+      return u.pathname.slice(1);
+    }
+    return u.searchParams.get('v');
+  } catch {
+    return null;
+  }
+}
+
+function getCachedStreamInfo(videoId) {
+  if (!videoId) return null;
+  const entry = streamUrlCache.get(videoId);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    streamUrlCache.delete(videoId);
+    return null;
+  }
+  return entry.data;
+}
+
+function setCachedStreamInfo(videoId, data) {
+  if (!videoId) return;
+  streamUrlCache.set(videoId, { data, expiresAt: Date.now() + STREAM_CACHE_TTL_MS });
+}
+
+// Periodically sweep expired entries so the cache doesn't grow unbounded.
+setInterval(() => {
+  const now = Date.now();
+  for (const [videoId, entry] of streamUrlCache.entries()) {
+    if (now > entry.expiresAt) streamUrlCache.delete(videoId);
+  }
+}, 30 * 60 * 1000).unref();
+
+// JWT secret — change this to something random and keep it private
+const JWT_SECRET = process.env.JWT_SECRET || 'esound-secret-change-me-in-production';
+
+// Ensure downloads directory exists
+if (!fs.existsSync(downloadsDir)) {
+  fs.mkdirSync(downloadsDir, { recursive: true });
+}
+
+// Middleware
+app.use(express.json());
+app.use(express.static(path.join(__dirname, 'public')));
+app.use('/audio', express.static(downloadsDir));
+
+// CORS headers for all origins
+app.use((req, res, next) => {
+  res.header('Access-Control-Allow-Origin', '*');
+  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
+  if (req.method === 'OPTIONS') return res.sendStatus(200);
+  next();
+});
+
+// Configure Multer
+const storage = multer.diskStorage({
+  destination: function (req, file, cb) {
+    cb(null, downloadsDir);
+  },
+  filename: function (req, file, cb) {
+    const id = req.body.id || uuid();
+    req.generatedId = id;
+    cb(null, `${id}.mp3`);
+  }
+});
+const upload = multer({ storage: storage });
+
+// ─── Auth Middleware ───────────────────────────────────────────────────────────
+
+function requireAuth(req, res, next) {
+  const authHeader = req.headers['authorization'];
+  const token = authHeader && authHeader.split(' ')[1]; // Bearer <token>
+
+  if (!token) {
+    return res.status(401).json({ error: 'Authentication required' });
+  }
+
+  try {
+    const user = jwt.verify(token, JWT_SECRET);
+    req.user = user;
+    next();
+  } catch (e) {
+    return res.status(401).json({ error: 'Invalid or expired token' });
+  }
+}
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+function formatDuration(ms) {
+  if (!ms) return '0:00';
+  const totalSeconds = Math.floor(ms / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${seconds.toString().padStart(2, '0')}`;
+}
+
+// ─── Auth Routes ──────────────────────────────────────────────────────────────
+
+app.post('/api/auth/signup', async (req, res) => {
+  const { username, email, password } = req.body;
+
+  if (!username || !email || !password) {
+    return res.status(400).json({ error: 'Username, email, and password are required' });
+  }
+  if (password.length < 6) {
+    return res.status(400).json({ error: 'Password must be at least 6 characters' });
+  }
+
+  try {
+    // Check username taken
+    if (db.getUserByUsername(username)) {
+      return res.status(409).json({ error: 'Username already taken' });
+    }
+    // Check email taken
+    if (email && db.getUserByEmail(email)) {
+      return res.status(409).json({ error: 'Email already registered' });
+    }
+
+    const id = uuid();
+    const password_hash = await bcrypt.hash(password, 10);
+    db.createUser({ id, username, email: email || null, password_hash });
+
+    const token = jwt.sign({ id, username }, JWT_SECRET, { expiresIn: '30d' });
+    res.json({ token, user: { id, username, email: email || null } });
+  } catch (error) {
+    console.error('Signup error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  const { username, password } = req.body;
+
+  if (!username || !password) {
+    return res.status(400).json({ error: 'Email/username and password are required' });
+  }
+
+  try {
+    // Accept either email or username
+    const isEmail = username.includes('@');
+    const user = isEmail ? db.getUserByEmail(username) : db.getUserByUsername(username);
+    if (!user) {
+      return res.status(401).json({ error: 'Invalid email/username or password' });
+    }
+
+    const valid = await bcrypt.compare(password, user.password_hash);
+    if (!valid) {
+      return res.status(401).json({ error: 'Invalid email/username or password' });
+    }
+
+    const token = jwt.sign({ id: user.id, username: user.username }, JWT_SECRET, { expiresIn: '30d' });
+    res.json({ token, user: { id: user.id, username: user.username, email: user.email } });
+  } catch (error) {
+    console.error('Login error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.get('/api/auth/me', requireAuth, (req, res) => {
+  const user = db.getUserById(req.user.id);
+  if (!user) return res.status(404).json({ error: 'User not found' });
+  res.json({ id: user.id, username: user.username, email: user.email });
+});
+
+// ─── Song Routes (all require auth) ──────────────────────────────────────────
+
+app.get('/api/songs', requireAuth, (req, res) => {
+  const sort = req.query.sort || 'recent';
+  const q = req.query.q || '';
+
+  try {
+    const songs = db.getSongs(req.user.id, sort, q);
+    res.json({ songs, count: songs.length });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.post('/api/download', requireAuth, async (req, res) => {
+  const { url } = req.body;
+
+  if (!url || (!url.includes('youtube.com') && !url.includes('youtu.be'))) {
+    return res.status(400).json({ error: 'Invalid YouTube URL' });
+  }
+
+  try {
+    // Get metadata
+    const metadata = await youtubedl(url, {
+      dumpSingleJson: true,
+      noWarnings: true,
+      noCheckCertificates: true,
+      cookiesFromBrowser: 'brave',
+      extractorArgs: 'youtube:player_client=ios,mweb,web',
+      retries: 3
+    });
+
+    const youtube_id = metadata.id;
+
+    // Check if this user already has this song
+    const existingSong = db.getSongByYoutubeId(youtube_id, req.user.id);
+    if (existingSong) {
+      return res.json({ song: existingSong, alreadyExists: true });
+    }
+
+    const id = uuid();
+    const filename = `${id}.mp3`;
+    const outputPath = path.join(downloadsDir, filename);
+
+    // Download audio
+    await youtubedl(url, {
+      extractAudio: true,
+      audioFormat: 'mp3',
+      output: outputPath,
+      noWarnings: true,
+      noCheckCertificates: true,
+      cookiesFromBrowser: 'brave',
+      extractorArgs: 'youtube:player_client=ios,mweb,web',
+      retries: 3
+    });
+
+    const stats = fs.statSync(outputPath);
+
+    const newSong = {
+      id,
+      user_id: req.user.id,
+      title: metadata.title,
+      artist: metadata.uploader,
+      duration: metadata.duration,
+      filename,
+      thumbnail: metadata.thumbnail,
+      youtube_id,
+      filesize: stats.size
+    };
+
+    db.addSong(newSong);
+
+    const savedSong = db.getSongById(id, req.user.id);
+    res.json({ song: savedSong || newSong });
+
+  } catch (error) {
+    console.error('Download error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.delete('/api/songs/:id', requireAuth, (req, res) => {
+  const { id } = req.params;
+
+  try {
+    const song = db.deleteSong(id, req.user.id);
+    if (song) {
+      const filePath = path.join(downloadsDir, song.filename);
+      try {
+        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      } catch (fsError) {
+        console.error('Error deleting file:', fsError);
+      }
+    }
+    res.json({ success: true });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.get('/api/search', async (req, res) => {
+  const q = req.query.q;
+  const source = req.query.source || 'ytmusic';
+
+  if (!q) return res.json({ results: [] });
+
+  try {
+    let results = [];
+
+    if (source === 'yt') {
+      const searchResults = await YouTube.search(q, { limit: 12, type: 'video' });
+      results = searchResults.map(v => ({
+        id: v.id,
+        title: v.title,
+        channel: v.channel?.name,
+        duration: formatDuration(v.duration),
+        durationSeconds: v.duration ? Math.floor(v.duration / 1000) : 0,
+        thumbnail: v.thumbnail?.url,
+        url: v.url,
+        views: v.views
+      }));
+    } else {
+      const searchResults = await ytmusic.searchSongs(q);
+      results = searchResults.slice(0, 12).map(v => {
+        const bestThumbnail = v.thumbnails && v.thumbnails.length > 0
+          ? v.thumbnails.sort((a, b) => b.width - a.width)[0].url
+          : null;
+        return {
+          id: v.videoId,
+          title: v.name,
+          channel: v.artist ? v.artist.name : 'Unknown Artist',
+          duration: formatDuration(v.duration * 1000),
+          durationSeconds: v.duration || 0,
+          thumbnail: bestThumbnail,
+          url: `https://youtube.com/watch?v=${v.videoId}`,
+          views: 0
+        };
+      });
+    }
+
+    res.json({ results });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.get('/api/stream-url', async (req, res) => {
+  const url = req.query.url;
+  if (!url) return res.status(400).json({ error: 'URL required' });
+
+  const videoId = extractVideoId(url);
+  const forceRefresh = req.query.refresh === 'true';
+
+  if (!forceRefresh) {
+    const cached = getCachedStreamInfo(videoId);
+    if (cached) {
+      return res.json({ ...cached, cached: true });
+    }
+  }
+
+  try {
+    const info = await youtubedl(url, {
+      dumpSingleJson: true,
+      format: 'bestaudio[acodec!=none]/bestaudio/best',
+      noWarnings: true,
+      noCheckCertificates: true,
+      cookiesFromBrowser: 'brave',
+      extractorArgs: 'youtube:player_client=ios,mweb,web',
+      retries: 3
+    });
+
+    const streamInfo = {
+      streamUrl: info.url,
+      title: info.title,
+      artist: info.uploader || info.channel || 'Unknown Artist',
+      duration: info.duration,
+      thumbnail: info.thumbnail
+    };
+
+    setCachedStreamInfo(videoId, streamInfo);
+
+    res.json(streamInfo);
+  } catch (error) {
+    console.error('Stream URL error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.post('/api/upload', requireAuth, upload.single('audio'), (req, res) => {
+  if (!req.file) {
+    return res.status(400).json({ error: 'No audio file uploaded' });
+  }
+
+  try {
+    const id = req.generatedId;
+    const { title, artist, duration, thumbnail, youtubeId } = req.body;
+
+    const newSong = {
+      id,
+      user_id: req.user.id,
+      title: title || 'Unknown Title',
+      artist: artist || 'Unknown Artist',
+      duration: duration ? parseFloat(duration) : 0,
+      filename: `${id}.mp3`,
+      thumbnail: thumbnail || null,
+      youtube_id: youtubeId || null,
+      filesize: req.file.size
+    };
+
+    db.addSong(newSong);
+    const savedSong = db.getSongById(id, req.user.id);
+    res.json({ song: savedSong || newSong });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ─── Playlist Routes ──────────────────────────────────────────────────────────
+
+app.get('/api/playlists', requireAuth, (req, res) => {
+  try {
+    const playlists = db.getPlaylists(req.user.id);
+    res.json({ playlists });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.post('/api/playlists', requireAuth, (req, res) => {
+  const { name } = req.body;
+  if (!name || !name.trim()) return res.status(400).json({ error: 'Playlist name is required' });
+  try {
+    const id = uuid();
+    db.createPlaylist({ id, user_id: req.user.id, name: name.trim() });
+    res.json({ playlist: { id, user_id: req.user.id, name: name.trim(), song_count: 0 } });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.delete('/api/playlists/:id', requireAuth, (req, res) => {
+  try {
+    const playlist = db.getPlaylistById(req.params.id, req.user.id);
+    if (!playlist) return res.status(404).json({ error: 'Playlist not found' });
+    db.deletePlaylist(req.params.id, req.user.id);
+    res.json({ success: true });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.get('/api/playlists/:id/songs', requireAuth, (req, res) => {
+  try {
+    const playlist = db.getPlaylistById(req.params.id, req.user.id);
+    if (!playlist) return res.status(404).json({ error: 'Playlist not found' });
+    const songs = db.getPlaylistSongs(req.params.id);
+    res.json({ playlist, songs });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.post('/api/playlists/:id/songs', requireAuth, (req, res) => {
+  const { songId } = req.body;
+  if (!songId) return res.status(400).json({ error: 'songId is required' });
+  try {
+    const playlist = db.getPlaylistById(req.params.id, req.user.id);
+    if (!playlist) return res.status(404).json({ error: 'Playlist not found' });
+    db.addSongToPlaylist(req.params.id, songId);
+    res.json({ success: true });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.delete('/api/playlists/:id/songs/:songId', requireAuth, (req, res) => {
+  try {
+    db.removeSongFromPlaylist(req.params.id, req.params.songId);
+    res.json({ success: true });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.get('/api/status', (req, res) => {
+  try {
+    res.json({
+      status: 'ok',
+      songCount: db.getSongCount(),
+      userCount: db.getUserCount(),
+      version: '1.0.0'
+    });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.get('/api/users', (req, res) => {
+  try {
+    res.json({ users: db.getAllUsernames() });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ─── Start server ─────────────────────────────────────────────────────────────
+
+async function main() {
+  await ytmusic.initialize();
+  console.log('YouTube Music API initialized.');
+
+  await db.initialize();
+  console.log('Database initialized.');
+
+  // Migrate existing songs to admin user if no users exist yet
+  const userCount = db.getUserCount();
+  if (userCount === 0) {
+    const adminId = uuid();
+    const password_hash = await bcrypt.hash('admin123', 10);
+    db.createUser({ id: adminId, username: 'admin', email: null, password_hash });
+    db._migrateToAdmin(adminId);
+    console.log('========================================');
+    console.log('  Admin account created!');
+    console.log('  Username: admin');
+    console.log('  Password: admin123');
+    console.log('  PLEASE CHANGE THIS PASSWORD AFTER LOGIN');
+    console.log('========================================');
+  }
+
+  app.listen(PORT, () => {
+    let lanIp = 'localhost';
+    const interfaces = os.networkInterfaces();
+
+    for (const name of Object.keys(interfaces)) {
+      for (const iface of interfaces[name]) {
+        if (iface.family === 'IPv4' && !iface.internal) {
+          lanIp = iface.address;
+          break;
+        }
+      }
+    }
+
+    console.log(`Server running at http://localhost:${PORT} and http://${lanIp}:${PORT}`);
+
+    try {
+      execSync('yt-dlp --version', { stdio: 'ignore' });
+    } catch (e) {
+      console.warn('\nWARNING: yt-dlp was not found in PATH.\n');
+    }
+  });
+}
+
+main().catch(err => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

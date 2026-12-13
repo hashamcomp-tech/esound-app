@@ -1,0 +1,218 @@
+#!/bin/bash
+
+ESOUND_DIR="$HOME/esound"
+TUNNEL_LOG="$ESOUND_DIR/tunnel.log"
+SERVER_LOG="$ESOUND_DIR/server-output.log"
+PLIST_SERVER="$HOME/Library/LaunchAgents/com.esound.server.plist"
+PLIST_TUNNEL="$HOME/Library/LaunchAgents/com.esound.tunnel.plist"
+
+# Colors
+BOLD="\033[1m"
+DIM="\033[2m"
+VIOLET="\033[38;5;141m"
+GREEN="\033[32m"
+RED="\033[31m"
+YELLOW="\033[33m"
+CYAN="\033[36m"
+RESET="\033[0m"
+
+get_tunnel_url() {
+    if [ -f "$TUNNEL_LOG" ]; then
+        grep -o 'https://[a-zA-Z0-9-]*\.trycloudflare\.com' "$TUNNEL_LOG" 2>/dev/null | tail -1
+    fi
+}
+
+get_server_status() {
+    curl -s --max-time 2 http://localhost:3000/api/status 2>/dev/null
+}
+
+get_users() {
+    curl -s --max-time 2 http://localhost:3000/api/users 2>/dev/null
+}
+
+print_logo() {
+    echo ""
+    echo -e "  ${VIOLET}${BOLD}eSound${RESET}  ${DIM}— Personal Music Player & Scraper${RESET}"
+    echo ""
+}
+
+cmd_help() {
+    print_logo
+    echo -e "  ${BOLD}USAGE${RESET}"
+    echo -e "    esound ${DIM}<command>${RESET}"
+    echo ""
+    echo -e "  ${BOLD}COMMANDS${RESET}"
+    echo -e "    ${CYAN}status${RESET}        Show server status, URLs, and song count"
+    echo -e "    ${CYAN}url${RESET}           Show your public tunnel URL"
+    echo -e "    ${CYAN}start${RESET}         Start the server and tunnel"
+    echo -e "    ${CYAN}stop${RESET}          Stop the server and tunnel"
+    echo -e "    ${CYAN}restart${RESET}       Restart the server and tunnel"
+    echo -e "    ${CYAN}logs${RESET}          Show recent server logs"
+    echo -e "    ${CYAN}tunnel-logs${RESET}   Show recent tunnel logs"
+    echo -e "    ${CYAN}users${RESET}         List all registered users"
+    echo -e "    ${CYAN}scrape${RESET}        Download audio from YouTube URLs"
+    echo -e "    ${CYAN}help${RESET}          Show this help message"
+    echo ""
+    echo -e "  ${BOLD}SCRAPER USAGE${RESET}"
+    echo -e "    esound scrape ${DIM}<url> [url2] [url3]${RESET}"
+    echo -e "    esound scrape ${DIM}--file urls.txt${RESET}"
+    echo ""
+    echo -e "  ${BOLD}EXAMPLES${RESET}"
+    echo -e "    ${DIM}esound status${RESET}"
+    echo -e "    ${DIM}esound scrape https://youtube.com/watch?v=dQw4w9WgXcQ${RESET}"
+    echo ""
+}
+
+cmd_status() {
+    print_logo
+
+    # Server status
+    local status_json=$(get_server_status)
+    if [ -n "$status_json" ]; then
+        local count=$(echo "$status_json" | python3 -c "import sys,json; print(json.load(sys.stdin).get('songCount',0))" 2>/dev/null)
+        local user_count=$(echo "$status_json" | python3 -c "import sys,json; print(json.load(sys.stdin).get('userCount',0))" 2>/dev/null)
+        echo -e "  ${GREEN}●${RESET}  Server        ${GREEN}running${RESET}"
+        echo -e "     Songs         ${BOLD}${count:-0}${RESET}"
+        echo -e "     Users         ${BOLD}${user_count:-0}${RESET}"
+    else
+        echo -e "  ${RED}●${RESET}  Server        ${RED}stopped${RESET}"
+    fi
+
+    # Tunnel status
+    local tunnel_url=$(get_tunnel_url)
+    if [ -n "$tunnel_url" ]; then
+        echo -e "  ${GREEN}●${RESET}  Tunnel        ${GREEN}active${RESET}"
+    else
+        echo -e "  ${RED}●${RESET}  Tunnel        ${RED}inactive${RESET}"
+    fi
+
+    echo ""
+    echo -e "  ${BOLD}URLS${RESET}"
+    echo -e "    Local          ${CYAN}http://localhost:3000${RESET}"
+
+    # LAN IP
+    local lan_ip=$(ifconfig | grep 'inet ' | grep -v '127.0.0.1' | head -1 | awk '{print $2}')
+    if [ -n "$lan_ip" ]; then
+        echo -e "    Network        ${CYAN}http://${lan_ip}:3000${RESET}"
+    fi
+
+    # Tunnel URL
+    if [ -n "$tunnel_url" ]; then
+        echo -e "    Public         ${VIOLET}${BOLD}${tunnel_url}${RESET}"
+    else
+        echo -e "    Public         ${DIM}not available (run: esound start)${RESET}"
+    fi
+    echo ""
+}
+
+cmd_url() {
+    local tunnel_url=$(get_tunnel_url)
+    if [ -n "$tunnel_url" ]; then
+        echo "$tunnel_url"
+    else
+        echo -e "${RED}Tunnel is not running.${RESET} Start it with: ${CYAN}esound start${RESET}"
+        exit 1
+    fi
+}
+
+cmd_start() {
+    print_logo
+    echo -e "  Starting server..."
+    launchctl load "$PLIST_SERVER" 2>/dev/null
+    echo -e "  Starting tunnel..."
+    launchctl load "$PLIST_TUNNEL" 2>/dev/null
+    sleep 4
+    local tunnel_url=$(get_tunnel_url)
+    echo ""
+    echo -e "  ${GREEN}✓${RESET} Server started at ${CYAN}http://localhost:3000${RESET}"
+    if [ -n "$tunnel_url" ]; then
+        echo -e "  ${GREEN}✓${RESET} Tunnel active at ${VIOLET}${BOLD}${tunnel_url}${RESET}"
+    else
+        echo -e "  ${YELLOW}…${RESET} Tunnel starting, run ${CYAN}esound url${RESET} in a few seconds"
+    fi
+    echo ""
+}
+
+cmd_stop() {
+    print_logo
+    echo -e "  Stopping tunnel..."
+    launchctl unload "$PLIST_TUNNEL" 2>/dev/null
+    echo -e "  Stopping server..."
+    launchctl unload "$PLIST_SERVER" 2>/dev/null
+    echo ""
+    echo -e "  ${GREEN}✓${RESET} Everything stopped."
+    echo ""
+}
+
+cmd_restart() {
+    cmd_stop
+    # Clear old tunnel log so we get the fresh URL
+    > "$TUNNEL_LOG" 2>/dev/null
+    cmd_start
+}
+
+cmd_logs() {
+    if [ -f "$SERVER_LOG" ]; then
+        tail -50 "$SERVER_LOG"
+    else
+        echo "No server logs found."
+    fi
+}
+
+cmd_tunnel_logs() {
+    if [ -f "$TUNNEL_LOG" ]; then
+        tail -50 "$TUNNEL_LOG"
+    else
+        echo "No tunnel logs found."
+    fi
+}
+
+cmd_users() {
+    print_logo
+    local users_json=$(get_users)
+    if [ -z "$users_json" ]; then
+        echo -e "  ${RED}Server is not running.${RESET} Start it with: ${CYAN}esound start${RESET}"
+        echo ""
+        return
+    fi
+
+    local names=$(echo "$users_json" | python3 -c "
+import sys, json
+data = json.load(sys.stdin)
+for u in data.get('users', []):
+    print(u)
+" 2>/dev/null)
+
+    if [ -z "$names" ]; then
+        echo -e "  ${DIM}No users found.${RESET}"
+    else
+        echo -e "  ${BOLD}USERS${RESET}"
+        while IFS= read -r name; do
+            echo -e "    ${CYAN}•${RESET} ${name}"
+        done <<< "$names"
+    fi
+    echo ""
+}
+
+cmd_scrape() {
+    node "$ESOUND_DIR/scraper.js" "$@"
+}
+
+# --- Main ---
+case "${1:-help}" in
+    status)       cmd_status ;;
+    url)          cmd_url ;;
+    start)        cmd_start ;;
+    stop)         cmd_stop ;;
+    restart)      cmd_restart ;;
+    logs)         cmd_logs ;;
+    tunnel-logs)  cmd_tunnel_logs ;;
+    users)        cmd_users ;;
+    scrape)       shift; cmd_scrape "$@" ;;
+    help|--help|-h) cmd_help ;;
+    *)
+        echo -e "${RED}Unknown command:${RESET} $1"
+        echo "Run 'esound help' for usage."
+        exit 1
+        ;;
+esac

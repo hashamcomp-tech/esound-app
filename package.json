@@ -1,0 +1,22 @@
+{
+  "name": "esound",
+  "version": "1.0.0",
+  "description": "Self-hosted music player & YouTube audio scraper",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "scrape": "node scraper.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "express": "^4.21.0",
+    "form-data": "^4.0.1",
+    "jsonwebtoken": "^9.0.3",
+    "multer": "^1.4.5-lts.1",
+    "sql.js": "^1.11.0",
+    "uuid": "^10.0.0",
+    "youtube-dl-exec": "^3.0.10",
+    "youtube-sr": "^4.3.11",
+    "ytmusic-api": "^5.3.1"
+  }
+}
