@@ -27,6 +27,12 @@ npm start
 
 The server starts on `http://localhost:3000` (or `PORT` if set).
 
+### Security settings
+
+- **First run:** an `admin` account is created with a random password, printed once in the server log. Set `ADMIN_PASSWORD` (8+ characters) before the first start to choose it yourself.
+- **JWT secret:** set `JWT_SECRET` (32+ characters), or the server generates one on first run and keeps it in `.jwt-secret` (git-ignored, owner-only).
+- **CORS:** off by default, since the web app is served from the same server. To allow other sites, set `ALLOWED_ORIGINS` to a comma-separated list of origins.
+
 ## CLI (`bin/esound`)
 
 You can manage the server, tunnel, and scraper with `bin/esound`:

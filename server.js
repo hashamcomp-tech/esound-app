@@ -9,6 +9,7 @@ const YouTube = require('youtube-sr').default;
 const YTMusic = require('ytmusic-api');
 const ytmusic = new YTMusic();
 const { execSync } = require('child_process');
+const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 
@@ -62,8 +63,31 @@ setInterval(() => {
   }
 }, 30 * 60 * 1000).unref();
 
-// JWT secret — change this to something random and keep it private
-const JWT_SECRET = process.env.JWT_SECRET || 'esound-secret-change-me-in-production';
+// JWT secret. Use JWT_SECRET from the environment if set; otherwise generate a
+// random secret on first run and keep it in .jwt-secret (readable only by the
+// owner) so tokens survive restarts. There is no hardcoded fallback.
+const JWT_SECRET_FILE = path.join(__dirname, '.jwt-secret');
+
+function loadJwtSecret() {
+  const fromEnv = process.env.JWT_SECRET;
+  if (fromEnv) {
+    if (fromEnv.length < 32) {
+      console.error('JWT_SECRET must be at least 32 characters long.');
+      process.exit(1);
+    }
+    return fromEnv;
+  }
+  if (fs.existsSync(JWT_SECRET_FILE)) {
+    const saved = fs.readFileSync(JWT_SECRET_FILE, 'utf8').trim();
+    if (saved.length >= 32) return saved;
+  }
+  const generated = crypto.randomBytes(48).toString('hex');
+  fs.writeFileSync(JWT_SECRET_FILE, generated + '\n', { mode: 0o600 });
+  console.log(`Generated a new JWT secret in ${JWT_SECRET_FILE}`);
+  return generated;
+}
+
+const JWT_SECRET = loadJwtSecret();
 
 // Ensure downloads directory exists
 if (!fs.existsSync(downloadsDir)) {
@@ -75,12 +99,23 @@ app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 app.use('/audio', express.static(downloadsDir));
 
-// CORS headers for all origins
+// CORS: the web app is served from this same server, so it needs no CORS
+// headers. Other origins are only allowed if listed in ALLOWED_ORIGINS
+// (comma-separated, e.g. "https://music.example.com,http://localhost:5173").
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '')
+  .split(',')
+  .map(o => o.trim().replace(/\/$/, ''))
+  .filter(Boolean);
+
 app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', '*');
-  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
-  if (req.method === 'OPTIONS') return res.sendStatus(200);
+  const origin = req.headers.origin;
+  if (origin && ALLOWED_ORIGINS.includes(origin)) {
+    res.header('Access-Control-Allow-Origin', origin);
+    res.header('Vary', 'Origin');
+    res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+    res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
+    if (req.method === 'OPTIONS') return res.sendStatus(204);
+  }
   next();
 });
 
@@ -90,7 +125,10 @@ const storage = multer.diskStorage({
     cb(null, downloadsDir);
   },
   filename: function (req, file, cb) {
-    const id = req.body.id || uuid();
+    // Always generate the id on the server. Never build a file path from
+    // client input: it allowed path traversal ("../../x") and overwriting
+    // another user's file by sending their song id.
+    const id = uuid();
     req.generatedId = id;
     cb(null, `${id}.mp3`);
   }
@@ -294,7 +332,7 @@ app.delete('/api/songs/:id', requireAuth, (req, res) => {
   }
 });
 
-app.get('/api/search', async (req, res) => {
+app.get('/api/search', requireAuth, async (req, res) => {
   const q = req.query.q;
   const source = req.query.source || 'ytmusic';
 
@@ -340,7 +378,7 @@ app.get('/api/search', async (req, res) => {
   }
 });
 
-app.get('/api/stream-url', async (req, res) => {
+app.get('/api/stream-url', requireAuth, async (req, res) => {
   const url = req.query.url;
   if (!url) return res.status(400).json({ error: 'URL required' });
 
@@ -462,6 +500,8 @@ app.post('/api/playlists/:id/songs', requireAuth, (req, res) => {
   try {
     const playlist = db.getPlaylistById(req.params.id, req.user.id);
     if (!playlist) return res.status(404).json({ error: 'Playlist not found' });
+    const song = db.getSongById(songId, req.user.id);
+    if (!song) return res.status(404).json({ error: 'Song not found' });
     db.addSongToPlaylist(req.params.id, songId);
     res.json({ success: true });
   } catch (error) {
@@ -471,6 +511,8 @@ app.post('/api/playlists/:id/songs', requireAuth, (req, res) => {
 
 app.delete('/api/playlists/:id/songs/:songId', requireAuth, (req, res) => {
   try {
+    const playlist = db.getPlaylistById(req.params.id, req.user.id);
+    if (!playlist) return res.status(404).json({ error: 'Playlist not found' });
     db.removeSongFromPlaylist(req.params.id, req.params.songId);
     res.json({ success: true });
   } catch (error) {
@@ -491,7 +533,7 @@ app.get('/api/status', (req, res) => {
   }
 });
 
-app.get('/api/users', (req, res) => {
+app.get('/api/users', requireAuth, (req, res) => {
   try {
     res.json({ users: db.getAllUsernames() });
   } catch (error) {
@@ -511,15 +553,26 @@ async function main() {
   // Migrate existing songs to admin user if no users exist yet
   const userCount = db.getUserCount();
   if (userCount === 0) {
+    // Use ADMIN_PASSWORD if set; otherwise generate a random one and print it
+    // once. There is no default password.
+    const fromEnv = process.env.ADMIN_PASSWORD;
+    if (fromEnv && fromEnv.length < 8) {
+      throw new Error('ADMIN_PASSWORD must be at least 8 characters long.');
+    }
+    const adminPassword = fromEnv || crypto.randomBytes(12).toString('base64url');
     const adminId = uuid();
-    const password_hash = await bcrypt.hash('admin123', 10);
+    const password_hash = await bcrypt.hash(adminPassword, 10);
     db.createUser({ id: adminId, username: 'admin', email: null, password_hash });
     db._migrateToAdmin(adminId);
     console.log('========================================');
     console.log('  Admin account created!');
     console.log('  Username: admin');
-    console.log('  Password: admin123');
-    console.log('  PLEASE CHANGE THIS PASSWORD AFTER LOGIN');
+    if (fromEnv) {
+      console.log('  Password: (from ADMIN_PASSWORD)');
+    } else {
+      console.log(`  Password: ${adminPassword}`);
+      console.log('  This is shown only once. Save it now.');
+    }
     console.log('========================================');
   }
 
