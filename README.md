@@ -29,6 +29,20 @@ npm start
 
 The server starts on `http://localhost:3000` (or `PORT` if set).
 
+### Security settings
+
+- **First run:** an `admin` account is created with a random password, printed once in the server log. Set `ADMIN_PASSWORD` (8+ characters) before the first start to choose it yourself.
+- **JWT secret:** set `JWT_SECRET` (32+ characters), or the server generates one on first run and keeps it in `.jwt-secret` (git-ignored, owner-only).
+- **CORS:** off by default, since the web app is served from the same server. To allow other sites, set `ALLOWED_ORIGINS` to a comma-separated list of origins.
+
+## Tests
+
+```bash
+npm test
+```
+
+The API tests in `test/` run against a temporary database and downloads folder, so they never touch `esound.db` or call YouTube. They run on every pull request via GitHub Actions (`.github/workflows/test.yml`). If `npm install` fails while downloading `yt-dlp`, set `YOUTUBE_DL_SKIP_DOWNLOAD=true`.
+
 ## Configuration
 
 Set these as environment variables, or put the camelCase keys in an `esound.config.json` file next to `server.js` (environment variables win):
@@ -40,7 +54,7 @@ Set these as environment variables, or put the camelCase keys in an `esound.conf
 | `YTDLP_COOKIES_FILE` | `cookiesFile` | none | A Netscape `cookies.txt` to use instead of a browser, useful on headless servers |
 | `ESOUND_DB_PATH` | | `./esound.db` | SQLite database file |
 | `PORT` | | `3000` | HTTP port |
-| `JWT_SECRET` | | built-in placeholder | Secret used to sign login tokens. Set this in production |
+| `JWT_SECRET` | | generated into `.jwt-secret` | Secret used to sign login tokens (see Security settings) |
 
 The server prints the yt-dlp path and cookie source it is using at startup.
 

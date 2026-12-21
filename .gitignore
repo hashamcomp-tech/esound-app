@@ -7,3 +7,4 @@ esound.db-shm
 .DS_Store
 .env
 esound.config.json
+.jwt-secret
