@@ -21,7 +21,7 @@ describe('POST /api/auth/signup', () => {
     assert.equal(res.body.user.username, 'alice');
     assert.equal(res.body.user.email, 'alice@example.com');
     assert.equal(res.body.user.password_hash, undefined);
-    assert.equal(jwt.verify(res.body.token, 'test-secret').username, 'alice');
+    assert.equal(jwt.verify(res.body.token, 'test-secret-that-is-at-least-32-characters-long').username, 'alice');
   });
 
   it('rejects missing fields', async () => {
@@ -128,8 +128,14 @@ describe('public status routes', () => {
     assert.ok(res.body.userCount >= 1);
   });
 
-  it('GET /api/users lists usernames only', async () => {
+  it('GET /api/users requires auth', async () => {
     const res = await request(app).get('/api/users');
+    assert.equal(res.status, 401);
+  });
+
+  it('GET /api/users lists usernames only', async () => {
+    const user = await createUser();
+    const res = await request(app).get('/api/users').set('Authorization', user.auth);
     assert.equal(res.status, 200);
     assert.ok(res.body.users.includes('alice'));
     assert.ok(res.body.users.every((u) => typeof u === 'string'));

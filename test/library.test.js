@@ -101,16 +101,26 @@ describe('POST /api/download', () => {
 });
 
 describe('GET /api/search', () => {
+  it('requires auth', async () => {
+    const res = await request(app).get('/api/search?q=test');
+    assert.equal(res.status, 401);
+  });
+
   it('returns no results for an empty query without calling YouTube', async () => {
-    const res = await request(app).get('/api/search');
+    const res = await request(app).get('/api/search').set('Authorization', alice.auth);
     assert.equal(res.status, 200);
     assert.deepEqual(res.body, { results: [] });
   });
 });
 
 describe('GET /api/stream-url', () => {
+  it('requires auth', async () => {
+    const res = await request(app).get('/api/stream-url?url=https://youtube.com/watch?v=x');
+    assert.equal(res.status, 401);
+  });
+
   it('requires a url', async () => {
-    const res = await request(app).get('/api/stream-url');
+    const res = await request(app).get('/api/stream-url').set('Authorization', alice.auth);
     assert.equal(res.status, 400);
   });
 });

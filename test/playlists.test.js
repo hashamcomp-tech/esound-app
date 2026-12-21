@@ -104,6 +104,21 @@ describe('playlists', () => {
 
     const del = await request(app).delete(`/api/playlists/${playlist.id}`).set('Authorization', alice.auth);
     assert.equal(del.status, 404);
+
+    const removeSong = await request(app)
+      .delete(`/api/playlists/${playlist.id}/songs/whatever`)
+      .set('Authorization', alice.auth);
+    assert.equal(removeSong.status, 404);
+  });
+
+  it('refuses to add another user\'s song to a playlist', async () => {
+    const playlist = await createPlaylist(alice, 'Mine');
+    const bobSong = addSong(bob.user.id, { title: 'Not Yours' });
+    const res = await request(app)
+      .post(`/api/playlists/${playlist.id}/songs`)
+      .set('Authorization', alice.auth)
+      .send({ songId: bobSong.id });
+    assert.equal(res.status, 404);
   });
 
   it('deletes a playlist', async () => {

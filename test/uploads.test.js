@@ -54,16 +54,19 @@ describe('POST /api/upload', () => {
     assert.ok(list.body.songs.some((s) => s.id === song.id));
   });
 
-  it('uses the client-supplied id when sent before the file', async () => {
+  it('ignores a client-supplied id so uploads cannot overwrite other files', async () => {
+    const victim = path.join(downloadsDir, 'existing-song.mp3');
+    fs.writeFileSync(victim, 'original audio');
+
     const res = await request(app)
       .post('/api/upload')
       .set('Authorization', alice.auth)
-      .field('id', 'client-chosen-id')
-      .attach('audio', Buffer.from('x'), 'song.mp3');
+      .field('id', 'existing-song')
+      .attach('audio', Buffer.from('attacker audio'), 'song.mp3');
 
     assert.equal(res.status, 200);
-    assert.equal(res.body.song.id, 'client-chosen-id');
-    assert.ok(fs.existsSync(path.join(downloadsDir, 'client-chosen-id.mp3')));
+    assert.notEqual(res.body.song.id, 'existing-song');
+    assert.equal(fs.readFileSync(victim, 'utf8'), 'original audio');
   });
 
   it('fills in default metadata', async () => {
