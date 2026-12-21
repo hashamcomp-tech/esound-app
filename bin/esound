@@ -27,7 +27,18 @@ get_server_status() {
 }
 
 get_users() {
-    curl -s --max-time 2 http://localhost:3000/api/users 2>/dev/null
+    # /api/users needs a login, so read the usernames straight from the
+    # database file (read-only) instead of asking the server.
+    [ -f "$ESOUND_DIR/esound.db" ] || return
+    (cd "$ESOUND_DIR" && node -e "
+const fs = require('fs');
+require('sql.js')().then(SQL => {
+  const db = new SQL.Database(fs.readFileSync('esound.db'));
+  const res = db.exec('SELECT username FROM users ORDER BY username COLLATE NOCASE');
+  const users = res.length ? res[0].values.map(r => r[0]) : [];
+  console.log(JSON.stringify({ users }));
+});
+" 2>/dev/null)
 }
 
 print_logo() {
@@ -171,7 +182,7 @@ cmd_users() {
     print_logo
     local users_json=$(get_users)
     if [ -z "$users_json" ]; then
-        echo -e "  ${RED}Server is not running.${RESET} Start it with: ${CYAN}esound start${RESET}"
+        echo -e "  ${RED}No database found${RESET} at ${ESOUND_DIR}/esound.db"
         echo ""
         return
     fi

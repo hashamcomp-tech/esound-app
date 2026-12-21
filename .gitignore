@@ -4,3 +4,4 @@ esound.db
 *.log
 .DS_Store
 .env
+.jwt-secret

@@ -1193,8 +1193,8 @@ async function performYTSearch() {
     DOM.search.results.innerHTML = '';
     
     try {
-        const res = await fetch(`/api/search?q=${encodeURIComponent(query)}&source=${source}`);
-        if (!res.ok) throw new Error('Search failed');
+        const res = await authFetch(`/api/search?q=${encodeURIComponent(query)}&source=${source}`);
+        if (!res || !res.ok) throw new Error('Search failed');
         const data = await res.json();
         
         if (!data.results || data.results.length === 0) {
@@ -1267,8 +1267,8 @@ async function playPreview(url, item, forceRefresh = false) {
         const query = forceRefresh
             ? `url=${encodeURIComponent(url)}&refresh=true`
             : `url=${encodeURIComponent(url)}`;
-        const res = await fetch(`/api/stream-url?${query}`);
-        if (!res.ok) throw new Error('Could not get stream URL');
+        const res = await authFetch(`/api/stream-url?${query}`);
+        if (!res || !res.ok) throw new Error('Could not get stream URL');
         const data = await res.json();
 
         const tempSong = {
