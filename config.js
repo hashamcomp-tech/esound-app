@@ -8,15 +8,23 @@
 //                          firefox, edge, safari, ... or "brave:Profile 1").
 //                          "none" disables. Default: brave on macOS, none elsewhere.
 //   YTDLP_COOKIES_FILE     Netscape-format cookies.txt to use instead of a
-//                          browser. Handy on headless servers.
+//                          browser. Handy on headless servers. Default:
+//                          cookies.txt in the data folder, if it exists.
+//   YTDLP_PLAYER_CLIENTS   YouTube player clients yt-dlp tries, comma-separated.
+//                          "default" leaves the choice to yt-dlp.
+//   ESOUND_DATA_DIR        Folder for everything that must survive a restart or
+//                          a move: esound.db, downloads/ and .jwt-secret.
+//                          Default: this folder.
 //
 // esound.config.json uses the same settings in camelCase:
-//   { "ytdlpPath": "...", "cookiesBrowser": "...", "cookiesFile": "..." }
+//   { "ytdlpPath": "...", "cookiesBrowser": "...", "cookiesFile": "...",
+//     "playerClients": "..." }
 
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
+const dataDir = process.env.ESOUND_DATA_DIR || __dirname;
 const CONFIG_FILE = path.join(__dirname, 'esound.config.json');
 
 function readConfigFile() {
@@ -63,7 +71,10 @@ function resolveCookiesBrowser() {
 }
 
 const ytdlpPath = resolveYtdlpPath();
-const cookiesFile = setting('YTDLP_COOKIES_FILE', 'cookiesFile');
+const defaultCookiesFile = path.join(dataDir, 'cookies.txt');
+const cookiesFile = setting('YTDLP_COOKIES_FILE', 'cookiesFile')
+  || (fs.existsSync(defaultCookiesFile) ? defaultCookiesFile : null);
+const playerClients = setting('YTDLP_PLAYER_CLIENTS', 'playerClients') || 'ios,mweb,web';
 const cookiesBrowser = cookiesFile ? null : resolveCookiesBrowser();
 
 // Options shared by every yt-dlp call.
@@ -71,7 +82,7 @@ function ytdlpBaseOptions() {
   const opts = {
     noWarnings: true,
     noCheckCertificates: true,
-    extractorArgs: 'youtube:player_client=ios,mweb,web',
+    extractorArgs: `youtube:player_client=${playerClients}`,
     retries: 3
   };
   if (cookiesFile) opts.cookies = cookiesFile;
@@ -94,6 +105,7 @@ function describe() {
 }
 
 module.exports = {
+  dataDir,
   ytdlpPath,
   cookiesBrowser,
   cookiesFile,

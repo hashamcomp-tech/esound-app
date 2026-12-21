@@ -51,8 +51,10 @@ Set these as environment variables, or put the camelCase keys in an `esound.conf
 |---|---|---|---|
 | `YTDLP_PATH` | `ytdlpPath` | `yt-dlp` on `PATH`, else the bundled copy | Path to the yt-dlp binary |
 | `YTDLP_COOKIES_BROWSER` | `cookiesBrowser` | `brave` on macOS, none elsewhere | Browser yt-dlp reads YouTube cookies from (`chrome`, `firefox`, `brave:Profile 1`, ...). `none` turns it off |
-| `YTDLP_COOKIES_FILE` | `cookiesFile` | none | A Netscape `cookies.txt` to use instead of a browser, useful on headless servers |
-| `ESOUND_DB_PATH` | | `./esound.db` | SQLite database file |
+| `YTDLP_COOKIES_FILE` | `cookiesFile` | `cookies.txt` in the data folder, if present | A Netscape `cookies.txt` to use instead of a browser, useful on headless servers |
+| `YTDLP_PLAYER_CLIENTS` | `playerClients` | `ios,mweb,web` (`default` in the Docker image) | YouTube player clients yt-dlp tries. `default` lets yt-dlp choose |
+| `ESOUND_DATA_DIR` | | the app folder (`/data` in the Docker image) | Where the database, songs and login secret are kept |
+| `ESOUND_DB_PATH` | | `esound.db` in the data folder | SQLite database file |
 | `PORT` | | `3000` | HTTP port |
 | `JWT_SECRET` | | generated into `.jwt-secret` | Secret used to sign login tokens (see Security settings) |
 
@@ -63,6 +65,45 @@ Example for a Linux server:
 ```bash
 YTDLP_PATH=/usr/bin/yt-dlp YTDLP_COOKIES_FILE=~/youtube-cookies.txt npm start
 ```
+
+## Run it without your own computer
+
+The `Dockerfile` packages eSound with Node, `yt-dlp` and `ffmpeg`, so it runs on any always-on machine that can run containers. Everything worth keeping (accounts, songs, login secret) lives in one folder, `/data`.
+
+### On Fly.io
+
+`fly.toml` has the settings: one small always-on machine, a 5 GB disk that grows as needed, and a permanent `https://<app>.fly.dev` address. Install [`flyctl`](https://fly.io/docs/flyctl/install/), then:
+
+```bash
+fly auth login
+fly apps create <app>                  # pick a name, and set it as `app` in fly.toml
+fly secrets set ADMIN_PASSWORD=<8+ characters>
+fly deploy --ha=false                  # one machine only: the library is on one disk
+```
+
+### On a home device or rented server
+
+```bash
+docker compose up -d --build
+```
+
+It listens on port 3000. Put HTTPS in front of it before using it from outside your home, because phones only allow offline playback on secure addresses.
+
+### Moving your library
+
+```bash
+# On the old computer. Safe while eSound is running.
+node scripts/library.js export library.tar
+
+# On the new one, after copying library.tar into its data folder, then restart it.
+node scripts/library.js import /data/library.tar
+```
+
+The archive holds password hashes, so delete it from both sides afterwards. Accounts and passwords carry over. Everyone signs in once at the new address and saves it to their home screen again.
+
+### If YouTube blocks the server
+
+YouTube often refuses cloud servers with "Sign in to confirm you're not a bot". Songs already in the library keep playing, but previews and new downloads fail. Export a `cookies.txt` from a browser signed in to YouTube, put it in the data folder and restart. It expires from time to time and has to be replaced. Use a spare Google account, since YouTube can restrict accounts used this way.
 
 ## CLI (`bin/esound`)
 
@@ -96,6 +137,9 @@ npm run scrape -- <youtube-url>
 ```
 ├── server.js            # Express API server & static file serving
 ├── config.js            # yt-dlp path and cookie settings
+├── stream-proxy.js      # Relays preview audio from YouTube
+├── scripts/library.js   # Moves or backs up a whole library
+├── Dockerfile, fly.toml, compose.yaml  # Always-on hosting
 ├── db.js                # SQLite (better-sqlite3) schema and database helpers
 ├── scraper.js           # CLI YouTube audio downloader
 ├── bin/esound           # Management CLI

@@ -8,3 +8,6 @@ esound.db-shm
 .env
 esound.config.json
 .jwt-secret
+cookies.txt
+*.tar
+esound.db.before-import-*

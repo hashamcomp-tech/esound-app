@@ -4,6 +4,7 @@
  *  - App shell (html/css/js/manifest/icons): network-first, cache fallback
  *  - /api/* (GET, except search & stream-url): network-first, cache fallback
  *  - /api/search, /api/stream-url: network-only (require live YouTube access), fallback to offline json
+ *  - /api/stream/*: not handled here (live preview audio, never cached)
  *  - /audio/*: cache-first, so downloaded songs play with no network at all
  *  - Cross-origin fonts & thumbnail images: cache-first, best-effort
  */
@@ -149,6 +150,9 @@ self.addEventListener('fetch', (event) => {
     })());
     return;
   }
+
+  // Preview audio: let the browser stream it directly, never cache it
+  if (sameOrigin && url.pathname.startsWith('/api/stream/')) return;
 
   if (sameOrigin && url.pathname.startsWith('/api/')) {
     if (url.pathname.startsWith('/api/search') || url.pathname.startsWith('/api/stream-url')) {

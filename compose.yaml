@@ -1,0 +1,11 @@
+services:
+  esound:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    volumes:
+      - esound-data:/data
+
+volumes:
+  esound-data:
