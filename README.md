@@ -15,7 +15,7 @@ A self-hosted personal music player and YouTube audio scraper built with Node.js
 ## Prerequisites
 
 - [Node.js](https://nodejs.org/) 22 or newer
-- [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) on your `PATH`, or anywhere you point `YTDLP_PATH` to (if neither, the copy `youtube-dl-exec` downloads during `npm install` is used)
+- [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) on your `PATH`, or anywhere you point `YTDLP_PATH` to (if neither, the copy `youtube-dl-exec` downloads during `npm install` is used, when npm runs its install script)
 - [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) (optional, for remote access via `setup-tunnel.sh`)
 
 ## Quick Start
@@ -24,6 +24,8 @@ A self-hosted personal music player and YouTube audio scraper built with Node.js
 npm install
 npm start
 ```
+
+`better-sqlite3` needs its install script to fetch (or build) its native module. `package.json` allows it through `allowScripts`, which npm 12 checks. If you upgraded from an earlier version and see a "Could not locate the bindings file" error, run `npm rebuild better-sqlite3`.
 
 The server starts on `http://localhost:3000` (or `PORT` if set).
 
