@@ -1,6 +1,6 @@
 # eSound
 
-A self-hosted personal music player and YouTube audio scraper built with Node.js, Express, SQLite (`sql.js`), and a Progressive Web App (PWA) frontend.
+A self-hosted personal music player and YouTube audio scraper built with Node.js, Express, SQLite (`better-sqlite3`), and a Progressive Web App (PWA) frontend.
 
 ## Features
 
@@ -14,8 +14,8 @@ A self-hosted personal music player and YouTube audio scraper built with Node.js
 
 ## Prerequisites
 
-- [Node.js](https://nodejs.org/)
-- [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) installed at `/usr/local/bin/yt-dlp`
+- [Node.js](https://nodejs.org/) 22 or newer
+- [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) on your `PATH`, or anywhere you point `YTDLP_PATH` to (if neither, the copy `youtube-dl-exec` downloads during `npm install` is used)
 - [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) (optional, for remote access via `setup-tunnel.sh`)
 
 ## Quick Start
@@ -26,6 +26,27 @@ npm start
 ```
 
 The server starts on `http://localhost:3000` (or `PORT` if set).
+
+## Configuration
+
+Set these as environment variables, or put the camelCase keys in an `esound.config.json` file next to `server.js` (environment variables win):
+
+| Variable | `esound.config.json` key | Default | Purpose |
+|---|---|---|---|
+| `YTDLP_PATH` | `ytdlpPath` | `yt-dlp` on `PATH`, else the bundled copy | Path to the yt-dlp binary |
+| `YTDLP_COOKIES_BROWSER` | `cookiesBrowser` | `brave` on macOS, none elsewhere | Browser yt-dlp reads YouTube cookies from (`chrome`, `firefox`, `brave:Profile 1`, ...). `none` turns it off |
+| `YTDLP_COOKIES_FILE` | `cookiesFile` | none | A Netscape `cookies.txt` to use instead of a browser, useful on headless servers |
+| `ESOUND_DB_PATH` | | `./esound.db` | SQLite database file |
+| `PORT` | | `3000` | HTTP port |
+| `JWT_SECRET` | | built-in placeholder | Secret used to sign login tokens. Set this in production |
+
+The server prints the yt-dlp path and cookie source it is using at startup.
+
+Example for a Linux server:
+
+```bash
+YTDLP_PATH=/usr/bin/yt-dlp YTDLP_COOKIES_FILE=~/youtube-cookies.txt npm start
+```
 
 ## CLI (`bin/esound`)
 
@@ -58,7 +79,8 @@ npm run scrape -- <youtube-url>
 
 ```
 ├── server.js            # Express API server & static file serving
-├── db.js                # SQLite (sql.js) schema and database helpers
+├── config.js            # yt-dlp path and cookie settings
+├── db.js                # SQLite (better-sqlite3) schema and database helpers
 ├── scraper.js           # CLI YouTube audio downloader
 ├── bin/esound           # Management CLI
 ├── setup-autostart.sh   # macOS launchd server setup

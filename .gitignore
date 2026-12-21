@@ -1,6 +1,8 @@
 node_modules/
 downloads/
 esound.db
+esound.db-wal
+esound.db-shm
 *.log
 .DS_Store
 .env
