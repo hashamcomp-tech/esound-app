@@ -5,7 +5,8 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "scrape": "node scraper.js"
+    "scrape": "node scraper.js",
+    "test": "node --test \"test/**/*.test.js\""
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
@@ -18,5 +19,8 @@
     "youtube-dl-exec": "^3.0.10",
     "youtube-sr": "^4.3.11",
     "ytmusic-api": "^5.3.1"
+  },
+  "devDependencies": {
+    "supertest": "^7.3.2"
   }
 }

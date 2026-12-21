@@ -27,6 +27,14 @@ npm start
 
 The server starts on `http://localhost:3000` (or `PORT` if set).
 
+## Tests
+
+```bash
+npm test
+```
+
+The API tests in `test/` run against a temporary database and downloads folder, so they never touch `esound.db` or call YouTube. They run on every pull request via GitHub Actions (`.github/workflows/test.yml`). If `npm install` fails while downloading `yt-dlp`, set `YOUTUBE_DL_SKIP_DOWNLOAD=true`.
+
 ## CLI (`bin/esound`)
 
 You can manage the server, tunnel, and scraper with `bin/esound`:
