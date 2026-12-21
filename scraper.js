@@ -3,7 +3,8 @@ const os = require('os');
 const path = require('path');
 const http = require('http');
 const https = require('https');
-const youtubedl = require('youtube-dl-exec');
+const config = require('./config');
+const { youtubedl } = config;
 const FormData = require('form-data');
 
 // ANSI Colors
@@ -192,15 +193,11 @@ async function main() {
     try {
       metadata = await youtubedl(url, {
         dumpSingleJson: true,
-        noWarnings: true,
-        noCheckCertificates: true,
-        cookiesFromBrowser: 'brave',
-        extractorArgs: 'youtube:player_client=ios,mweb,web',
-        retries: 3
+        ...config.ytdlpBaseOptions()
       });
     } catch (e) {
       if (e.message && e.message.includes('not found')) {
-        print.error(`\nyt-dlp executable not found. Please make sure yt-dlp is installed and available in your PATH.`);
+        print.error(`\nyt-dlp executable not found. Install yt-dlp or set YTDLP_PATH to its location.`);
         process.exit(1);
       }
       console.log(`${prefix} ${colors.red}✗ Failed:${colors.reset} Error fetching metadata - ${e.message.split('\n')[0]}`);
@@ -217,11 +214,7 @@ async function main() {
         extractAudio: true,
         audioFormat: 'mp3',
         output: tempFile,
-        noWarnings: true,
-        noCheckCertificates: true,
-        cookiesFromBrowser: 'brave',
-        extractorArgs: 'youtube:player_client=ios,mweb,web',
-        retries: 3
+        ...config.ytdlpBaseOptions()
       });
     } catch (e) {
       console.log(`${prefix} ${colors.red}✗ Failed:${colors.reset} Error downloading audio - ${e.message.split('\n')[0]}`);

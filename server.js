@@ -4,11 +4,11 @@ const fs = require('fs');
 const os = require('os');
 const { v4: uuid } = require('uuid');
 const multer = require('multer');
-const youtubedl = require('youtube-dl-exec').create('/usr/local/bin/yt-dlp');
+const config = require('./config');
+const { youtubedl } = config;
 const YouTube = require('youtube-sr').default;
 const YTMusic = require('ytmusic-api');
 const ytmusic = new YTMusic();
-const { execSync } = require('child_process');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 
@@ -219,11 +219,7 @@ app.post('/api/download', requireAuth, async (req, res) => {
     // Get metadata
     const metadata = await youtubedl(url, {
       dumpSingleJson: true,
-      noWarnings: true,
-      noCheckCertificates: true,
-      cookiesFromBrowser: 'brave',
-      extractorArgs: 'youtube:player_client=ios,mweb,web',
-      retries: 3
+      ...config.ytdlpBaseOptions()
     });
 
     const youtube_id = metadata.id;
@@ -243,11 +239,7 @@ app.post('/api/download', requireAuth, async (req, res) => {
       extractAudio: true,
       audioFormat: 'mp3',
       output: outputPath,
-      noWarnings: true,
-      noCheckCertificates: true,
-      cookiesFromBrowser: 'brave',
-      extractorArgs: 'youtube:player_client=ios,mweb,web',
-      retries: 3
+      ...config.ytdlpBaseOptions()
     });
 
     const stats = fs.statSync(outputPath);
@@ -358,11 +350,7 @@ app.get('/api/stream-url', async (req, res) => {
     const info = await youtubedl(url, {
       dumpSingleJson: true,
       format: 'bestaudio[acodec!=none]/bestaudio/best',
-      noWarnings: true,
-      noCheckCertificates: true,
-      cookiesFromBrowser: 'brave',
-      extractorArgs: 'youtube:player_client=ios,mweb,web',
-      retries: 3
+      ...config.ytdlpBaseOptions()
     });
 
     const streamInfo = {
@@ -538,10 +526,9 @@ async function main() {
 
     console.log(`Server running at http://localhost:${PORT} and http://${lanIp}:${PORT}`);
 
-    try {
-      execSync('yt-dlp --version', { stdio: 'ignore' });
-    } catch (e) {
-      console.warn('\nWARNING: yt-dlp was not found in PATH.\n');
+    console.log(config.describe());
+    if (!config.ytdlpAvailable()) {
+      console.warn(`\nWARNING: yt-dlp could not be run from ${config.ytdlpPath}. Set YTDLP_PATH to its location.\n`);
     }
   });
 }

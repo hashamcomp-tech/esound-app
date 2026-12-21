@@ -4,3 +4,4 @@ esound.db
 *.log
 .DS_Store
 .env
+esound.config.json
