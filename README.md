@@ -33,6 +33,14 @@ The server starts on `http://localhost:3000` (or `PORT` if set).
 - **JWT secret:** set `JWT_SECRET` (32+ characters), or the server generates one on first run and keeps it in `.jwt-secret` (git-ignored, owner-only).
 - **CORS:** off by default, since the web app is served from the same server. To allow other sites, set `ALLOWED_ORIGINS` to a comma-separated list of origins.
 
+## Tests
+
+```bash
+npm test
+```
+
+The API tests in `test/` run against a temporary database and downloads folder, so they never touch `esound.db` or call YouTube. They run on every pull request via GitHub Actions (`.github/workflows/test.yml`). If `npm install` fails while downloading `yt-dlp`, set `YOUTUBE_DL_SKIP_DOWNLOAD=true`.
+
 ## CLI (`bin/esound`)
 
 You can manage the server, tunnel, and scraper with `bin/esound`:

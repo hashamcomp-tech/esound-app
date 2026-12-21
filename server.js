@@ -17,7 +17,7 @@ const db = require('./db');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const downloadsDir = path.join(__dirname, 'downloads');
+const downloadsDir = process.env.ESOUND_DOWNLOADS_DIR || path.join(__dirname, 'downloads');
 
 // ─── Stream URL Cache ─────────────────────────────────────────────────────────
 // Resolved YouTube stream URLs are valid for several hours. Caching them by
@@ -599,7 +599,13 @@ async function main() {
   });
 }
 
-main().catch(err => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+// Only start listening when run directly (`node server.js`), so tests can
+// import the app without opening a port or calling out to YouTube.
+if (require.main === module) {
+  main().catch(err => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}
+
+module.exports = app;
