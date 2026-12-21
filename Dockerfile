@@ -1,3 +1,10 @@
+# better-sqlite3 is compiled here when it has no ready-made build for this
+# machine. The full Node image has the compiler, which the final image doesn't need.
+FROM node:22-bookworm AS modules
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN YOUTUBE_DL_SKIP_DOWNLOAD=true npm ci --omit=dev
+
 FROM node:22-bookworm-slim
 
 # ffmpeg turns YouTube audio into MP3. yt-dlp[default] includes the scripts it
@@ -11,9 +18,8 @@ RUN python3 -m venv /opt/yt-dlp \
  && echo "--js-runtimes node" > /etc/yt-dlp.conf
 
 WORKDIR /app
-COPY package.json package-lock.json ./
-RUN YOUTUBE_DL_SKIP_DOWNLOAD=true npm ci --omit=dev
 COPY . .
+COPY --from=modules /app/node_modules ./node_modules
 
 ENV NODE_ENV=production \
     HOME=/home/node \
