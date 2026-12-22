@@ -120,21 +120,25 @@ self.addEventListener('fetch', (event) => {
           return cachedResponse;
         }
 
-        // Handle range request by slicing the full cached response
-        const buffer = await cachedResponse.arrayBuffer();
-        const total = buffer.byteLength;
-        const parts = rangeHeader.replace(/bytes=/, "").split("-");
-        const start = parseInt(parts[0], 10);
-        const end = parts[1] ? parseInt(parts[1], 10) : total - 1;
-        
-        const chunk = buffer.slice(start, end + 1);
-        return new Response(chunk, {
+        // Handle range request by slicing the full cached response. A blob
+        // slice avoids copying the whole song into memory for every request.
+        const blob = await cachedResponse.blob();
+        const total = blob.size;
+        const [, from, to] = rangeHeader.match(/bytes=(\d*)-(\d*)/) || [];
+        // "bytes=-500" means the last 500 bytes
+        const start = from ? Number(from) : Math.max(0, total - Number(to || total));
+        const end = from && to ? Math.min(Number(to), total - 1) : total - 1;
+        if (start > end) {
+          return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${total}` } });
+        }
+
+        return new Response(blob.slice(start, end + 1), {
           status: 206,
           statusText: 'Partial Content',
           headers: {
             'Content-Range': `bytes ${start}-${end}/${total}`,
             'Accept-Ranges': 'bytes',
-            'Content-Length': chunk.byteLength,
+            'Content-Length': end - start + 1,
             'Content-Type': cachedResponse.headers.get('Content-Type') || 'audio/mpeg'
           }
         });

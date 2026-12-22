@@ -182,6 +182,11 @@ const state = {
     shuffleQueue: [],
     volume: 0.8,
     audio: new Audio(),
+    lastPosition: 0,       // Last known playback position, used to spot the end of a track
+    trackLoaded: false,    // Whether the current source has started loading successfully
+    nextTrack: null,       // The upcoming song, downloaded ahead: { filename, blobUrl }
+    currentBlobUrl: null,
+    retry: { attempts: 0, position: 0, failedAt: 0, timer: null },
     playerVisible: false,
     // Playlists
     playlists: [],
@@ -520,35 +525,57 @@ function setupEventListeners() {
     DOM.fsPlayer.backdrop.addEventListener('click', closeFullscreenPlayer);
 
     // Audio Events
-    state.audio.addEventListener('timeupdate', updateProgress);
+    // iPhones close a web app's audio session when a track plays to its natural
+    // end, and a locked phone won't let it reopen, so the next song never starts
+    // (https://bugs.webkit.org/show_bug.cgi?id=261858). Looping means a track
+    // never "ends": it jumps back to the start, which checkForTrackEnd() spots.
+    state.audio.loop = true;
+    state.audio.preload = 'auto';
+    if ('audioSession' in navigator) {
+        try { navigator.audioSession.type = 'playback'; } catch (e) {}
+    }
+
+    state.audio.addEventListener('seeking', checkForTrackEnd);
+    state.audio.addEventListener('timeupdate', () => {
+        if (checkForTrackEnd()) return;
+        if (state.audio.currentTime > state.retry.failedAt + 5) {
+            state.retry.attempts = 0; // Playing properly again
+        }
+        state.lastPosition = state.audio.currentTime;
+        updateProgress();
+    });
     state.audio.addEventListener('loadedmetadata', () => {
+        state.trackLoaded = true;
+        // A clip this short is over before a jump back to the start is visible
+        state.audio.loop = state.audio.duration > 3;
+        if (state.retry.position > 0) {
+            seekTo(state.retry.position);
+            state.retry.position = 0;
+        }
         const total = formatTime(state.audio.duration);
         DOM.player.timeTotal.textContent = total;
         DOM.fsPlayer.timeTotal.textContent = total;
-        
-        if ('mediaSession' in navigator && navigator.mediaSession.setPositionState) {
-            try {
-                navigator.mediaSession.setPositionState({
-                    duration: state.audio.duration,
-                    playbackRate: state.audio.playbackRate,
-                    position: state.audio.currentTime
-                });
-            } catch (e) {}
-        }
+        updatePositionState();
     });
     // Resume background downloads once the browser has enough data to play
     state.audio.addEventListener('canplaythrough', () => {
         sendSyncMessage('RESUME_SYNC');
+        preloadNextTrack();
     });
-    state.audio.addEventListener('ended', () => {
-        sendSyncMessage('RESUME_SYNC');
-        playNext();
+    // Only reached if the browser ignores `loop`, e.g. for unknown durations
+    state.audio.addEventListener('ended', onTrackEnd);
+    // The phone can pause and resume audio by itself (calls, other apps,
+    // unplugged headphones), so follow the element rather than our own buttons.
+    state.audio.addEventListener('playing', onPlaying);
+    state.audio.addEventListener('pause', () => {
+        if (state.audio.paused && state.isPlaying && !state.audio.ended) setPaused();
     });
-    state.audio.addEventListener('error', () => {
-        sendSyncMessage('RESUME_SYNC');
-        showToast('Error playing audio file', 'error');
-        state.isPlaying = false;
-        updatePlayButtonUI();
+    state.audio.addEventListener('error', onAudioError);
+
+    window.addEventListener('online', retryNow);
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) preloadNextTrack();
+        else retryNow();
     });
 
     // Progress Bar (mini + fullscreen)
@@ -570,10 +597,9 @@ function setupEventListeners() {
             e.preventDefault();
             togglePlay();
         } else if (e.code === 'ArrowLeft') {
-            if (state.audio.currentTime > 5) state.audio.currentTime -= 5;
-            else state.audio.currentTime = 0;
+            seekTo(Math.max(0, state.audio.currentTime - 5));
         } else if (e.code === 'ArrowRight') {
-            if (state.audio.currentTime < state.audio.duration - 5) state.audio.currentTime += 5;
+            if (state.audio.currentTime < state.audio.duration - 5) seekTo(state.audio.currentTime + 5);
         } else if (e.code === 'Escape') {
             closeFullscreenPlayer();
         }
@@ -584,7 +610,7 @@ function seekFromEvent(e) {
     if (!state.audio.duration) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const pos = (e.clientX - rect.left) / rect.width;
-    state.audio.currentTime = pos * state.audio.duration;
+    seekTo(pos * state.audio.duration);
 }
 
 function setVolume(val) {
@@ -897,57 +923,223 @@ function updateMediaSession() {
     navigator.mediaSession.playbackState = state.isPlaying ? 'playing' : 'paused';
 }
 
+function updatePositionState() {
+    if (!('mediaSession' in navigator) || !navigator.mediaSession.setPositionState) return;
+    try {
+        navigator.mediaSession.setPositionState({
+            duration: state.audio.duration,
+            playbackRate: state.audio.playbackRate,
+            position: state.audio.currentTime
+        });
+    } catch (e) {}
+}
+
+// Called at startup and again whenever audio starts, because iOS ignores
+// handlers registered before the page is the phone's "Now Playing" app.
 function setupMediaSessionHandlers() {
     if (!('mediaSession' in navigator)) return;
 
-    navigator.mediaSession.setActionHandler('play', () => {
-        state.audio.play().catch(e => console.error(e));
-        state.isPlaying = true;
-        updatePlayButtonUI();
-        updateLibraryPlayingState();
-        navigator.mediaSession.playbackState = 'playing';
-    });
-    navigator.mediaSession.setActionHandler('pause', () => {
-        state.audio.pause();
-        state.isPlaying = false;
-        updatePlayButtonUI();
-        updateLibraryPlayingState();
-        navigator.mediaSession.playbackState = 'paused';
-    });
-    navigator.mediaSession.setActionHandler('previoustrack', playPrev);
-    navigator.mediaSession.setActionHandler('nexttrack', playNext);
-    navigator.mediaSession.setActionHandler('stop', () => {
-        state.audio.pause();
-        state.audio.currentTime = 0;
-        state.isPlaying = false;
-        updatePlayButtonUI();
-        updateLibraryPlayingState();
-        navigator.mediaSession.playbackState = 'none';
-        document.title = 'eSound';
-    });
-
-    // Seek support — lets the car scrub/jump within the track
-    navigator.mediaSession.setActionHandler('seekto', (details) => {
-        if (details.seekTime != null && isFinite(state.audio.duration)) {
-            state.audio.currentTime = details.seekTime;
-            updateProgress();
-            if (navigator.mediaSession.setPositionState) {
-                try {
-                    navigator.mediaSession.setPositionState({
-                        duration: state.audio.duration,
-                        playbackRate: state.audio.playbackRate,
-                        position: state.audio.currentTime
-                    });
-                } catch (e) {}
+    const handlers = {
+        play: resumePlayback,
+        pause: () => {
+            state.audio.pause();
+            setPaused();
+        },
+        previoustrack: playPrev,
+        nexttrack: playNext,
+        stop: () => {
+            state.audio.pause();
+            seekTo(0);
+            setPaused();
+            navigator.mediaSession.playbackState = 'none';
+            document.title = 'eSound';
+        },
+        // Seek support — lets the car scrub/jump within the track
+        seekto: (details) => {
+            if (details.seekTime != null && isFinite(state.audio.duration)) {
+                seekTo(details.seekTime);
+                updateProgress();
+                updatePositionState();
             }
-        }
-    });
+        },
+        // Cleared on purpose. On iOS Safari, setting these makes the lock
+        // screen show 15-second skip buttons instead of previous/next track.
+        seekforward: null,
+        seekbackward: null
+    };
 
-    // NOTE: seekforward / seekbackward handlers are intentionally NOT
-    // registered. On iOS Safari, registering them causes the lock screen
-    // to show 15-second skip buttons instead of previous/next track
-    // buttons. The seekto handler above still allows scrubbing via the
-    // progress bar on devices that support it.
+    for (const [action, handler] of Object.entries(handlers)) {
+        try {
+            navigator.mediaSession.setActionHandler(action, handler);
+        } catch (e) {
+            // This browser doesn't know the action
+        }
+    }
+}
+
+// --- Playback state ---
+
+// Every seek we make goes through here, so that jumping back to the start is
+// never mistaken for the track looping.
+function seekTo(position) {
+    state.lastPosition = position;
+    state.audio.currentTime = position;
+}
+
+// Returns true if the track just looped back to the start, i.e. it finished.
+function checkForTrackEnd() {
+    const { audio, lastPosition } = state;
+    if (!audio.loop || audio.paused) return false;
+    if (audio.currentTime > 1 || lastPosition < audio.currentTime + 1) return false;
+    onTrackEnd();
+    return true;
+}
+
+function onTrackEnd() {
+    sendSyncMessage('RESUME_SYNC');
+    // Unlike reaching the end, pausing keeps the iPhone audio session open
+    state.audio.pause();
+    seekTo(0);
+    if (state.songs.length === 0) {
+        setPaused();
+        return;
+    }
+    playNext();
+}
+
+function onPlaying() {
+    state.isPlaying = true;
+    updatePlayButtonUI();
+    updatePlayerUI();
+    updateLibraryPlayingState();
+    showPlayerBar();
+    setupMediaSessionHandlers();
+    updateMediaSession();
+    updatePositionState();
+}
+
+function setPaused() {
+    state.isPlaying = false;
+    cancelRetry();
+    updatePlayButtonUI();
+    updateLibraryPlayingState();
+    updateMediaSession();
+}
+
+function resumePlayback() {
+    if (!state.currentSong) return;
+    state.isPlaying = true;
+    if (state.audio.error) {
+        // The source broke while paused, so play() alone would fail
+        cancelRetry();
+        reloadTrack();
+    } else {
+        state.audio.play().catch(onPlayRejected);
+    }
+    updateMediaSession();
+    updatePlayButtonUI();
+    updateLibraryPlayingState();
+}
+
+function onPlayRejected(err) {
+    // AbortError: another track replaced this one. Loading problems also fire
+    // the audio element's `error` event, which handles retrying.
+    if (err.name !== 'NotAllowedError') return;
+    console.error(err);
+    setPaused();
+}
+
+// Points the player at a new source, starting from the beginning.
+function setAudioSource(src, blobUrl = null) {
+    cancelRetry();
+    state.lastPosition = 0;
+    state.trackLoaded = false;
+    state.audio.src = src;
+    if (state.currentBlobUrl) URL.revokeObjectURL(state.currentBlobUrl);
+    state.currentBlobUrl = blobUrl;
+}
+
+// --- Recovering from dropped connections ---
+
+// Phones often drop Wi-Fi or switch networks when the screen turns off.
+const RETRY_DELAYS_MS = [0, 2000, 5000, 10000, 20000, 30000];
+const FIRST_LOAD_RETRIES = 2; // Don't keep trying a file that never opened
+
+function onAudioError() {
+    sendSyncMessage('RESUME_SYNC');
+    const isPreview = state.currentSong && state.currentSong.isPreview;
+    if (isPreview && !state.trackLoaded) return; // playPreview() handles this
+    if (!state.isPlaying) return;
+
+    const { retry } = state;
+    const limit = state.trackLoaded ? RETRY_DELAYS_MS.length : FIRST_LOAD_RETRIES;
+    if (retry.attempts >= limit) {
+        showToast('Error playing audio file', 'error');
+        // Remember the spot, so pressing play later continues from there
+        state.lastPosition = Math.max(state.lastPosition, retry.position);
+        setPaused();
+        return;
+    }
+    retry.failedAt = Math.max(state.lastPosition, retry.position);
+    clearTimeout(retry.timer);
+    retry.timer = setTimeout(reloadTrack, RETRY_DELAYS_MS[retry.attempts]);
+    retry.attempts += 1;
+}
+
+function reloadTrack() {
+    clearTimeout(state.retry.timer);
+    state.retry.timer = null;
+    // Continue where the sound stopped once the file has loaded again
+    if (state.lastPosition > 0) state.retry.position = state.lastPosition;
+    state.lastPosition = 0;
+    state.audio.load();
+    state.audio.play().catch(onPlayRejected);
+}
+
+// Skips the wait when the phone reconnects or the user opens the app
+function retryNow() {
+    if (state.retry.timer) reloadTrack();
+}
+
+function cancelRetry() {
+    clearTimeout(state.retry.timer);
+    state.retry = { attempts: 0, position: 0, failedAt: 0, timer: null };
+}
+
+// --- Downloading the next song ahead of time ---
+
+const MAX_PRELOAD_BYTES = 60 * 1024 * 1024;
+
+// Holds the next song in memory, so that moving on to it with the screen off
+// needs neither the network nor the service worker.
+async function preloadNextTrack() {
+    if (!state.currentSong || state.currentSong.isPreview) return;
+    const song = state.songs[getNextIndex()];
+    if (!song || !song.filename) return;
+    if (state.nextTrack && state.nextTrack.filename === song.filename) return;
+
+    clearNextTrack();
+    const track = { filename: song.filename, blobUrl: null };
+    state.nextTrack = track;
+    try {
+        const res = await fetch(`/audio/${song.filename}`);
+        if (res.status !== 200) throw new Error(`Server returned ${res.status}`);
+        if (Number(res.headers.get('content-length')) > MAX_PRELOAD_BYTES) {
+            if (res.body) res.body.cancel();
+            return; // Too big to hold in memory; it will be streamed instead
+        }
+        const blob = await res.blob();
+        // The user may have picked another song in the meantime
+        if (state.nextTrack === track) track.blobUrl = URL.createObjectURL(blob);
+    } catch (err) {
+        console.warn('Could not preload the next song:', err);
+        if (state.nextTrack === track) state.nextTrack = null;
+    }
+}
+
+function clearNextTrack() {
+    if (state.nextTrack && state.nextTrack.blobUrl) URL.revokeObjectURL(state.nextTrack.blobUrl);
+    state.nextTrack = null;
 }
 
 function playSong(index) {
@@ -956,34 +1148,29 @@ function playSong(index) {
     state.currentIndex = index;
     state.currentSong = state.songs[index];
     
-    // Pause background downloads while streaming to avoid bandwidth starvation
-    sendSyncMessage('PAUSE_SYNC');
-
-    // Update Audio Element
-    if (state.currentSong.filename) {
-        state.audio.src = `/audio/${state.currentSong.filename}`;
-    } else {
-        // Fallback or error
+    const { filename } = state.currentSong;
+    if (!filename) {
+        state.audio.pause();
+        setPaused();
         showToast('Audio file not found', 'error');
         return;
     }
+
+    // Pause background downloads while streaming to avoid bandwidth starvation
+    sendSyncMessage('PAUSE_SYNC');
+
+    const preloaded = state.nextTrack && state.nextTrack.filename === filename ? state.nextTrack.blobUrl : null;
+    if (preloaded) {
+        state.nextTrack = null; // The player owns the blob from here
+        setAudioSource(preloaded, preloaded);
+    } else {
+        clearNextTrack();
+        setAudioSource(`/audio/${filename}`);
+    }
     
+    state.isPlaying = true;
     updateMediaSession();
-    state.audio.play()
-        .then(() => {
-            state.isPlaying = true;
-            updatePlayButtonUI();
-            updatePlayerUI();
-            updateLibraryPlayingState();
-            showPlayerBar();
-            updateMediaSession();
-        })
-        .catch(err => {
-            console.error(err);
-            showToast('Error playing audio', 'error');
-            state.isPlaying = false;
-            updatePlayButtonUI();
-        });
+    state.audio.play().catch(onPlayRejected);
 }
 
 function togglePlay() {
@@ -997,36 +1184,28 @@ function togglePlay() {
     
     if (state.isPlaying) {
         state.audio.pause();
-        state.isPlaying = false;
+        setPaused();
     } else {
-        state.audio.play().catch(e => console.error(e));
-        state.isPlaying = true;
+        resumePlayback();
     }
-    
-    updateMediaSession();
-    updatePlayButtonUI();
-    updateLibraryPlayingState();
+}
+
+function getNextIndex() {
+    if (state.songs.length === 0) return -1;
+    if (!state.shuffleMode) return (state.currentIndex + 1) % state.songs.length;
+
+    let nextPos = state.shuffleQueue.indexOf(state.currentIndex) + 1;
+    if (nextPos === 0 || nextPos >= state.shuffleQueue.length) {
+        // Reached the end of the shuffle queue, or not in it: reshuffle. The
+        // new queue starts with the current song, if there is one.
+        updateShuffleQueue();
+        nextPos = state.currentIndex === -1 ? 0 : 1;
+    }
+    return state.shuffleQueue[nextPos] ?? state.shuffleQueue[0];
 }
 
 function playNext() {
-    if (state.songs.length === 0) return;
-    
-    let nextIndex;
-    if (state.shuffleMode) {
-        // Find current position in shuffle queue
-        const currentPos = state.shuffleQueue.indexOf(state.currentIndex);
-        if (currentPos !== -1 && currentPos < state.shuffleQueue.length - 1) {
-            nextIndex = state.shuffleQueue[currentPos + 1];
-        } else {
-            // Reached end of shuffle queue or not found, reshuffle and start over
-            updateShuffleQueue();
-            nextIndex = state.shuffleQueue[0];
-        }
-    } else {
-        nextIndex = (state.currentIndex + 1) % state.songs.length;
-    }
-    
-    playSong(nextIndex);
+    playSong(getNextIndex());
 }
 
 function playPrev() {
@@ -1034,7 +1213,7 @@ function playPrev() {
     
     // If we're more than 3 seconds in, just restart current song
     if (state.audio.currentTime > 3) {
-        state.audio.currentTime = 0;
+        seekTo(0);
         return;
     }
     
@@ -1284,15 +1463,9 @@ async function playPreview(url, item, forceRefresh = false) {
         state.currentIndex = -1; 
         
         updateMediaSession();
-        state.audio.src = data.streamUrl;
-        state.audio.play().then(() => {
-            state.isPlaying = true;
-            updatePlayButtonUI();
-            updatePlayerUI();
-            updateLibraryPlayingState();
-            showPlayerBar();
-            updateMediaSession();
-        }).catch(err => {
+        setAudioSource(data.streamUrl);
+        state.audio.play().catch(err => {
+            if (err.name === 'AbortError') return; // Another song was picked
             // A cached stream URL can occasionally expire early or get
             // rejected by YouTube. If this was a cached response, retry
             // once with a fresh yt-dlp lookup before giving up.
@@ -1302,6 +1475,7 @@ async function playPreview(url, item, forceRefresh = false) {
                 return;
             }
             console.error(err);
+            setPaused();
             showToast('Error playing preview', 'error');
         });
 
@@ -1406,9 +1580,9 @@ async function deleteSong(id) {
         // If playing the deleted song, stop it
         if (state.currentSong && (state.currentSong.id === id || state.currentSong.id == id)) {
             state.audio.pause();
-            state.isPlaying = false;
             state.currentSong = null;
             state.currentIndex = -1;
+            setPaused();
             DOM.player.bar.classList.add('hidden-player');
             state.playerVisible = false;
         }
