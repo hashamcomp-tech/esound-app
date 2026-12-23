@@ -187,6 +187,8 @@ const state = {
     trackLoaded: false,    // Whether the current source has started loading successfully
     nextTrack: null,       // The upcoming song, prepared ahead: { id, src, blobUrl, abort }
     preloadRetryAt: 0,     // When to try preparing it again after a failure
+    preparingNext: false,
+    extendRetryAt: 0,      // When to ask for more recommendations after getting none
     loading: false,        // Playing silence while a YouTube song is being looked up
     failedInARow: 0,       // YouTube songs skipped since one last played
     searchResults: [],     // Discover results, played if there is no recommendation
@@ -568,7 +570,7 @@ function setupEventListeners() {
             state.retry.attempts = 0; // Playing properly again
         }
         state.lastPosition = state.audio.currentTime;
-        if (state.preloadRetryAt && Date.now() > state.preloadRetryAt) preloadNextTrack();
+        preloadWhenBuffered();
         updateProgress();
     });
     onAudio('loadedmetadata', () => {
@@ -584,11 +586,7 @@ function setupEventListeners() {
         DOM.fsPlayer.timeTotal.textContent = total;
         updatePositionState();
     });
-    // Resume background downloads once the browser has enough data to play
-    onAudio('canplaythrough', () => {
-        sendSyncMessage('RESUME_SYNC');
-        preloadNextTrack();
-    });
+    onAudio('progress', preloadWhenBuffered);
     // Only reached if the browser ignores `loop`, e.g. for unknown durations
     onAudio('ended', onTrackEnd);
     // The phone can pause and resume audio by itself (calls, other apps,
@@ -601,7 +599,7 @@ function setupEventListeners() {
 
     window.addEventListener('online', retryNow);
     document.addEventListener('visibilitychange', () => {
-        if (document.hidden) preloadNextTrack();
+        if (document.hidden) preloadWhenBuffered();
         else retryNow();
     });
 
@@ -783,6 +781,7 @@ function cacheSongsForOffline(songs) {
     if (!songs || songs.length === 0) return;
     navigator.serviceWorker.controller.postMessage({
         type: 'CACHE_SONGS',
+        playing: state.isPlaying,
         songs: songs.map(s => ({ filename: s.filename, thumbnail: s.thumbnail }))
     });
 }
@@ -1041,7 +1040,6 @@ function checkForTrackEnd() {
 }
 
 function onTrackEnd() {
-    sendSyncMessage('RESUME_SYNC');
     // Unlike reaching the end, pausing keeps the iPhone audio session open
     state.audio.pause();
     seekTo(0);
@@ -1051,6 +1049,7 @@ function onTrackEnd() {
 function onPlaying() {
     state.isPlaying = true;
     state.failedInARow = 0;
+    sendSyncMessage('PAUSE_SYNC');
     updatePlayButtonUI();
     updatePlayerUI();
     updateLibraryPlayingState();
@@ -1062,6 +1061,7 @@ function onPlaying() {
 
 function setPaused() {
     state.isPlaying = false;
+    sendSyncMessage('RESUME_SYNC');
     cancelRetry();
     updatePlayButtonUI();
     updateLibraryPlayingState();
@@ -1112,7 +1112,6 @@ const RETRY_DELAYS_MS = [0, 2000, 5000, 10000, 20000, 30000];
 const FIRST_LOAD_RETRIES = 2; // Don't keep trying a file that never opened
 
 function onAudioError() {
-    sendSyncMessage('RESUME_SYNC');
     if (!state.isPlaying) return;
 
     const { retry } = state;
@@ -1163,12 +1162,38 @@ function cancelRetry() {
 
 const MAX_PRELOAD_BYTES = 60 * 1024 * 1024;
 
+// Seconds of the current song that are loaded but not played yet
+function bufferedAhead() {
+    const { buffered, currentTime } = state.audio;
+    for (let i = 0; i < buffered.length; i++) {
+        if (buffered.start(i) <= currentTime + 0.5 && buffered.end(i) > currentTime) return buffered.end(i) - currentTime;
+    }
+    return 0;
+}
+
+// Gets the next song ready, but only while the current one is well ahead: on a
+// slow connection the two downloads would otherwise make the music stutter.
+function preloadWhenBuffered() {
+    if (!state.trackLoaded || !state.currentSong) return;
+    const ahead = bufferedAhead();
+    const complete = ahead >= trackDuration() - state.audio.currentTime - 1;
+    const { nextTrack } = state;
+    if (nextTrack && !nextTrack.blobUrl && !nextTrack.done && ahead < 5 && !complete) {
+        clearNextTrack();
+        return;
+    }
+    if (state.preparingNext || Date.now() < state.preloadRetryAt) return;
+    if (!complete && ahead < 20) return;
+    state.preparingNext = true;
+    preloadNextTrack().finally(() => { state.preparingNext = false; });
+}
+
 // Holds the next song in memory, so that moving on to it with the screen off
 // needs neither the network nor the service worker.
 async function preloadNextTrack() {
     state.preloadRetryAt = 0;
     if (!state.currentSong) return;
-    if (needsMoreSongs()) await extendQueue();
+    if (needsMoreSongs() && Date.now() >= state.extendRetryAt) await extendQueue();
     const song = state.queue.next();
     if (!song || (!song.filename && !song.isPreview)) return;
     if (song.isPreview && song.id === state.currentSong.id) {
@@ -1190,6 +1215,7 @@ async function preloadNextTrack() {
         if (res.status !== 200) throw new Error(`Server returned ${res.status}`);
         if (Number(res.headers.get('content-length')) > MAX_PRELOAD_BYTES) {
             abort.abort();
+            track.done = true;
             return; // Too big to hold in memory; it will be streamed instead
         }
         const blob = await res.blob();
@@ -1331,6 +1357,7 @@ async function addRecommendedSongs() {
     }
     if (queue.list !== list) return; // Something else started playing
     const added = queue.append(items.map(toPreviewSong));
+    state.extendRetryAt = added ? 0 : Date.now() + 30000;
     // No recommendations, e.g. for a video that isn't music
     if (!added && queue.source === 'discover') queue.append(state.searchResults.map(toPreviewSong));
 }
@@ -1349,7 +1376,7 @@ function playSong(song) {
     
     state.isPlaying = true;
     updateMediaSession();
-    // Pause background downloads while streaming to avoid bandwidth starvation
+    // Offline saving waits while music plays, so it can't starve the stream
     sendSyncMessage('PAUSE_SYNC');
 
     const track = state.nextTrack && state.nextTrack.id === song.id ? state.nextTrack : null;
