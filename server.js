@@ -438,6 +438,9 @@ async function resolveStream(videoId, forceRefresh = false) {
     ...config.ytdlpBaseOptions()
   });
 
+  // Video here (vcodec other than "none") may pause when a phone locks
+  console.log(`Streaming ${videoId}: format ${raw.format_id} (${raw.ext}, video ${raw.vcodec})`);
+
   const info = {
     sourceUrl: raw.url,
     headers: raw.http_headers || {},

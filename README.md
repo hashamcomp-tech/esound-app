@@ -53,7 +53,7 @@ Set these as environment variables, or put the camelCase keys in an `esound.conf
 | `YTDLP_PATH` | `ytdlpPath` | `yt-dlp` on `PATH`, else the bundled copy | Path to the yt-dlp binary |
 | `YTDLP_COOKIES_BROWSER` | `cookiesBrowser` | `brave` on macOS, none elsewhere | Browser yt-dlp reads YouTube cookies from (`chrome`, `firefox`, `brave:Profile 1`, ...). `none` turns it off |
 | `YTDLP_COOKIES_FILE` | `cookiesFile` | `cookies.txt` in the data folder, if present | A Netscape `cookies.txt` to use instead of a browser, useful on headless servers |
-| `YTDLP_PLAYER_CLIENTS` | `playerClients` | `ios,mweb,web` (`default` in the Docker image) | YouTube player clients yt-dlp tries. `default` lets yt-dlp choose |
+| `YTDLP_PLAYER_CLIENTS` | `playerClients` | `default` | YouTube player clients yt-dlp tries. `default` lets yt-dlp choose |
 | `ESOUND_DATA_DIR` | | the app folder (`/data` in the Docker image) | Where the database, songs and login secret are kept |
 | `ESOUND_DB_PATH` | | `esound.db` in the data folder | SQLite database file |
 | `PORT` | | `3000` | HTTP port |
