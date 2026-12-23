@@ -117,7 +117,10 @@ if (!fs.existsSync(downloadsDir)) {
 // Middleware
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
-app.use('/audio', express.static(downloadsDir));
+// "private" stops shared caches, such as Cloudflare's, from keeping the songs.
+app.use('/audio', express.static(downloadsDir, {
+  setHeaders: res => res.setHeader('Cache-Control', 'private, max-age=0')
+}));
 
 // CORS: the web app is served from this same server, so it needs no CORS
 // headers. Other origins are only allowed if listed in ALLOWED_ORIGINS

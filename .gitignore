@@ -11,3 +11,5 @@ esound.config.json
 cookies.txt
 *.tar
 esound.db.before-import-*
+.tunnel-token
+.domain

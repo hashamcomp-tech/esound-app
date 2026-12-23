@@ -54,6 +54,13 @@ describe('POST /api/upload', () => {
     assert.ok(list.body.songs.some((s) => s.id === song.id));
   });
 
+  it('serves songs so that shared caches do not keep them', async () => {
+    fs.writeFileSync(path.join(downloadsDir, 'cached.mp3'), 'audio');
+    const res = await request(app).get('/audio/cached.mp3');
+    assert.equal(res.status, 200);
+    assert.equal(res.headers['cache-control'], 'private, max-age=0');
+  });
+
   it('ignores a client-supplied id so uploads cannot overwrite other files', async () => {
     const victim = path.join(downloadsDir, 'existing-song.mp3');
     fs.writeFileSync(victim, 'original audio');

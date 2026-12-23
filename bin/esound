@@ -5,6 +5,7 @@ TUNNEL_LOG="$ESOUND_DIR/tunnel.log"
 SERVER_LOG="$ESOUND_DIR/server-output.log"
 PLIST_SERVER="$HOME/Library/LaunchAgents/com.esound.server.plist"
 PLIST_TUNNEL="$HOME/Library/LaunchAgents/com.esound.tunnel.plist"
+PLIST_DOMAIN="$HOME/Library/LaunchAgents/com.esound.domain.plist"
 
 # Colors
 BOLD="\033[1m"
@@ -17,6 +18,11 @@ CYAN="\033[36m"
 RESET="\033[0m"
 
 get_tunnel_url() {
+    # Your own domain, if setup-domain.sh has set one up
+    if [ -s "$ESOUND_DIR/.domain" ]; then
+        echo "https://$(cat "$ESOUND_DIR/.domain")"
+        return
+    fi
     if [ -f "$TUNNEL_LOG" ]; then
         grep -o 'https://[a-zA-Z0-9-]*\.trycloudflare\.com' "$TUNNEL_LOG" 2>/dev/null | tail -1
     fi
@@ -132,6 +138,7 @@ cmd_start() {
     launchctl load "$PLIST_SERVER" 2>/dev/null
     echo -e "  Starting tunnel..."
     launchctl load "$PLIST_TUNNEL" 2>/dev/null
+    [ -f "$PLIST_DOMAIN" ] && launchctl load "$PLIST_DOMAIN" 2>/dev/null
     sleep 4
     local tunnel_url=$(get_tunnel_url)
     echo ""
@@ -148,6 +155,7 @@ cmd_stop() {
     print_logo
     echo -e "  Stopping tunnel..."
     launchctl unload "$PLIST_TUNNEL" 2>/dev/null
+    [ -f "$PLIST_DOMAIN" ] && launchctl unload "$PLIST_DOMAIN" 2>/dev/null
     echo -e "  Stopping server..."
     launchctl unload "$PLIST_SERVER" 2>/dev/null
     echo ""
