@@ -17,10 +17,10 @@ describe('picking recommendations', () => {
     clock = 1_000_000;
     asked = [];
     queueFor = id => Array.from({ length: 20 }, (_, i) => track(`${id}-${i}`));
-    recommend = createRecommender({
+    ({ recommend } = createRecommender({
       now: () => clock,
       getUpNexts: async (id) => { asked.push(id); return queueFor(id); }
-    });
+    }));
   });
 
   it('groups songs under the newest saved song and up to three others', async () => {
@@ -77,6 +77,13 @@ describe('picking recommendations', () => {
   });
 });
 
+describe('what plays next', () => {
+  it('gives the songs after a video, without the video itself', async () => {
+    const { upNext } = createRecommender({ getUpNexts: async () => [track('a'), track('b'), track('c')] });
+    assert.deepEqual((await upNext('a')).map(i => i.id), ['b', 'c']);
+  });
+});
+
 describe('GET /api/recommendations', () => {
   let app, alice, bob;
   const original = {};
@@ -108,6 +115,14 @@ describe('GET /api/recommendations', () => {
     assert.equal(mine.status, 200);
     assert.equal(mine.body.groups[0].items[0].id, 'alice-song-next');
     assert.deepEqual((await get(bob)).body, { groups: [] });
+  });
+
+  it('serves the songs that follow a video', async () => {
+    const get = (videoId, auth = alice.auth) => request(app).get('/api/up-next').query({ videoId }).set('Authorization', auth);
+    assert.equal((await get('abcdefghijk', '')).status, 401);
+    assert.equal((await get('not a video')).status, 400);
+    const res = await get('abcdefghijk');
+    assert.deepEqual(res.body.items.map(i => i.id), ['abcdefghijk-next']);
   });
 
   it('answers 502 when YouTube Music fails', async () => {

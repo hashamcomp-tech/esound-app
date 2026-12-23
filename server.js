@@ -394,7 +394,7 @@ app.get('/api/search', requireAuth, async (req, res) => {
   }
 });
 
-const recommend = createRecommender({
+const { recommend, upNext } = createRecommender({
   getUpNexts: async (videoId) => {
     await ensureYtmusic();
     return ytmusic.getUpNexts(videoId);
@@ -412,6 +412,18 @@ app.get('/api/recommendations', requireAuth, async (req, res) => {
   }
 });
 
+// What to play after a YouTube song, so For You and Discover keep going.
+app.get('/api/up-next', requireAuth, async (req, res) => {
+  const { videoId } = req.query;
+  if (!/^[\w-]{11}$/.test(String(videoId || ''))) return res.status(400).json({ error: 'Invalid video ID' });
+  try {
+    res.json({ items: await upNext(videoId) });
+  } catch (error) {
+    console.error('Up next error:', error);
+    res.status(502).json({ error: 'Could not get recommendations from YouTube Music' });
+  }
+});
+
 // Looks up where YouTube serves a video's audio, reusing recent answers.
 async function resolveStream(videoId, forceRefresh = false) {
   if (!forceRefresh) {
@@ -421,7 +433,8 @@ async function resolveStream(videoId, forceRefresh = false) {
 
   const raw = await youtubedl(watchUrl(videoId), {
     dumpSingleJson: true,
-    format: 'bestaudio[acodec!=none]/bestaudio/best',
+    // Phones play AAC (m4a) more reliably than YouTube's usual Opus in WebM
+    format: 'bestaudio[ext=m4a]/bestaudio[acodec!=none]/bestaudio/best',
     ...config.ytdlpBaseOptions()
   });
 

@@ -185,7 +185,11 @@ const state = {
     audio: new Audio(),
     lastPosition: 0,       // Last known playback position, used to spot the end of a track
     trackLoaded: false,    // Whether the current source has started loading successfully
-    nextTrack: null,       // The upcoming song, downloaded ahead: { filename, blobUrl }
+    nextTrack: null,       // The upcoming song, prepared ahead: { id, src, blobUrl, abort }
+    preloadRetryAt: 0,     // When to try preparing it again after a failure
+    loading: false,        // Playing silence while a YouTube song is being looked up
+    failedInARow: 0,       // YouTube songs skipped since one last played
+    searchResults: [],     // Discover results, played if there is no recommendation
     currentBlobUrl: null,
     retry: { attempts: 0, position: 0, failedAt: 0, timer: null },
     playerVisible: false,
@@ -552,16 +556,22 @@ function setupEventListeners() {
         try { navigator.audioSession.type = 'playback'; } catch (e) {}
     }
 
-    state.audio.addEventListener('seeking', checkForTrackEnd);
-    state.audio.addEventListener('timeupdate', () => {
+    // Events from the silence that plays while a song is looked up don't count
+    const onAudio = (type, handler) => state.audio.addEventListener(type, () => {
+        if (!state.loading) handler();
+    });
+
+    onAudio('seeking', checkForTrackEnd);
+    onAudio('timeupdate', () => {
         if (checkForTrackEnd()) return;
         if (state.audio.currentTime > state.retry.failedAt + 5) {
             state.retry.attempts = 0; // Playing properly again
         }
         state.lastPosition = state.audio.currentTime;
+        if (state.preloadRetryAt && Date.now() > state.preloadRetryAt) preloadNextTrack();
         updateProgress();
     });
-    state.audio.addEventListener('loadedmetadata', () => {
+    onAudio('loadedmetadata', () => {
         state.trackLoaded = true;
         // A clip this short is over before a jump back to the start is visible
         state.audio.loop = state.audio.duration > 3;
@@ -569,25 +579,25 @@ function setupEventListeners() {
             seekTo(state.retry.position);
             state.retry.position = 0;
         }
-        const total = formatTime(state.audio.duration);
+        const total = formatTime(trackDuration());
         DOM.player.timeTotal.textContent = total;
         DOM.fsPlayer.timeTotal.textContent = total;
         updatePositionState();
     });
     // Resume background downloads once the browser has enough data to play
-    state.audio.addEventListener('canplaythrough', () => {
+    onAudio('canplaythrough', () => {
         sendSyncMessage('RESUME_SYNC');
         preloadNextTrack();
     });
     // Only reached if the browser ignores `loop`, e.g. for unknown durations
-    state.audio.addEventListener('ended', onTrackEnd);
+    onAudio('ended', onTrackEnd);
     // The phone can pause and resume audio by itself (calls, other apps,
     // unplugged headphones), so follow the element rather than our own buttons.
-    state.audio.addEventListener('playing', onPlaying);
-    state.audio.addEventListener('pause', () => {
+    onAudio('playing', onPlaying);
+    onAudio('pause', () => {
         if (state.audio.paused && state.isPlaying && !state.audio.ended) setPaused();
     });
-    state.audio.addEventListener('error', onAudioError);
+    onAudio('error', onAudioError);
 
     window.addEventListener('online', retryNow);
     document.addEventListener('visibilitychange', () => {
@@ -616,7 +626,7 @@ function setupEventListeners() {
         } else if (e.code === 'ArrowLeft') {
             seekTo(Math.max(0, state.audio.currentTime - 5));
         } else if (e.code === 'ArrowRight') {
-            if (state.audio.currentTime < state.audio.duration - 5) seekTo(state.audio.currentTime + 5);
+            if (state.audio.currentTime < trackDuration() - 5) seekTo(state.audio.currentTime + 5);
         } else if (e.code === 'Escape') {
             closeFullscreenPlayer();
         }
@@ -624,10 +634,10 @@ function setupEventListeners() {
 }
 
 function seekFromEvent(e) {
-    if (!state.audio.duration) return;
+    if (!trackDuration()) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const pos = (e.clientX - rect.left) / rect.width;
-    seekTo(pos * state.audio.duration);
+    seekTo(pos * trackDuration());
 }
 
 function setVolume(val) {
@@ -951,7 +961,7 @@ function updatePositionState() {
     if (!('mediaSession' in navigator) || !navigator.mediaSession.setPositionState) return;
     try {
         navigator.mediaSession.setPositionState({
-            duration: state.audio.duration,
+            duration: trackDuration(),
             playbackRate: state.audio.playbackRate,
             position: state.audio.currentTime
         });
@@ -980,7 +990,7 @@ function setupMediaSessionHandlers() {
         },
         // Seek support — lets the car scrub/jump within the track
         seekto: (details) => {
-            if (details.seekTime != null && isFinite(state.audio.duration)) {
+            if (details.seekTime != null && isFinite(trackDuration())) {
                 seekTo(details.seekTime);
                 updateProgress();
                 updatePositionState();
@@ -1010,11 +1020,22 @@ function seekTo(position) {
     state.audio.currentTime = position;
 }
 
-// Returns true if the track just looped back to the start, i.e. it finished.
+// Safari reports twice the real length for some YouTube audio, and would play
+// silence for the second half, so trust the length YouTube gave us.
+function trackDuration() {
+    const { duration } = state.audio;
+    const known = state.currentSong && state.currentSong.isPreview ? state.currentSong.duration : 0;
+    return known > 0 && duration > known * 1.5 ? known : duration;
+}
+
+// Returns true if the track just finished: it looped back to the start, or
+// went past its real length.
 function checkForTrackEnd() {
     const { audio, lastPosition } = state;
-    if (!audio.loop || audio.paused) return false;
-    if (audio.currentTime > 1 || lastPosition < audio.currentTime + 1) return false;
+    if (audio.paused) return false;
+    const looped = audio.loop && audio.currentTime <= 1 && lastPosition >= audio.currentTime + 1;
+    const pastEnd = trackDuration() < audio.duration && audio.currentTime >= trackDuration();
+    if (!looped && !pastEnd) return false;
     onTrackEnd();
     return true;
 }
@@ -1024,13 +1045,12 @@ function onTrackEnd() {
     // Unlike reaching the end, pausing keeps the iPhone audio session open
     state.audio.pause();
     seekTo(0);
-    const next = state.queue.next();
-    if (next) playSong(next);
-    else setPaused(); // A preview finished and nothing else was playing
+    playNext();
 }
 
 function onPlaying() {
     state.isPlaying = true;
+    state.failedInARow = 0;
     updatePlayButtonUI();
     updatePlayerUI();
     updateLibraryPlayingState();
@@ -1051,7 +1071,10 @@ function setPaused() {
 function resumePlayback() {
     if (!state.currentSong) return;
     state.isPlaying = true;
-    if (state.audio.error) {
+    if (state.currentSong.isPreview && !state.trackLoaded && !state.loading) {
+        // Its link never worked, so start over with a new one
+        loadPreview(state.currentSong);
+    } else if (state.audio.error) {
         // The source broke while paused, so play() alone would fail
         cancelRetry();
         reloadTrack();
@@ -1074,6 +1097,7 @@ function onPlayRejected(err) {
 // Points the player at a new source, starting from the beginning.
 function setAudioSource(src, blobUrl = null) {
     cancelRetry();
+    state.loading = false;
     state.lastPosition = 0;
     state.trackLoaded = false;
     state.audio.src = src;
@@ -1089,13 +1113,15 @@ const FIRST_LOAD_RETRIES = 2; // Don't keep trying a file that never opened
 
 function onAudioError() {
     sendSyncMessage('RESUME_SYNC');
-    const isPreview = state.currentSong && state.currentSong.isPreview;
-    if (isPreview && !state.trackLoaded) return; // playPreview() handles this
     if (!state.isPlaying) return;
 
     const { retry } = state;
     const limit = state.trackLoaded ? RETRY_DELAYS_MS.length : FIRST_LOAD_RETRIES;
     if (retry.attempts >= limit) {
+        if (state.currentSong.isPreview && !state.trackLoaded) {
+            skipUnplayable(state.currentSong);
+            return;
+        }
         showToast('Error playing audio file', 'error');
         // Remember the spot, so pressing play later continues from there
         state.lastPosition = Math.max(state.lastPosition, retry.position);
@@ -1114,6 +1140,11 @@ function reloadTrack() {
     // Continue where the sound stopped once the file has loaded again
     if (state.lastPosition > 0) state.retry.position = state.lastPosition;
     state.lastPosition = 0;
+    if (state.currentSong.isPreview && state.retry.attempts >= 2) {
+        // The link itself may have expired, so ask for a new one
+        loadPreview(state.currentSong, state.retry);
+        return;
+    }
     state.audio.load();
     state.audio.play().catch(onPlayRejected);
 }
@@ -1135,40 +1166,180 @@ const MAX_PRELOAD_BYTES = 60 * 1024 * 1024;
 // Holds the next song in memory, so that moving on to it with the screen off
 // needs neither the network nor the service worker.
 async function preloadNextTrack() {
-    if (!state.currentSong || state.currentSong.isPreview) return;
+    state.preloadRetryAt = 0;
+    if (!state.currentSong) return;
+    if (needsMoreSongs()) await extendQueue();
     const song = state.queue.next();
-    if (!song || !song.filename) return;
-    if (state.nextTrack && state.nextTrack.filename === song.filename) return;
+    if (!song || (!song.filename && !song.isPreview)) return;
+    if (song.isPreview && song.id === state.currentSong.id) {
+        // Nothing else to play yet: ask for recommendations again soon
+        state.preloadRetryAt = Date.now() + 10000;
+        return;
+    }
+    if (state.nextTrack && state.nextTrack.id === song.id) return;
 
     clearNextTrack();
-    const track = { filename: song.filename, blobUrl: null };
+    const abort = new AbortController();
+    const track = { id: song.id, src: null, blobUrl: null, abort };
     state.nextTrack = track;
     try {
-        const res = await fetch(`/audio/${song.filename}`);
+        const src = song.isPreview ? await lookUpStream(song) : `/audio/${song.filename}`;
+        if (state.nextTrack !== track) return; // The user picked something else
+        track.src = src;
+        const res = await fetch(src, { signal: abort.signal });
         if (res.status !== 200) throw new Error(`Server returned ${res.status}`);
         if (Number(res.headers.get('content-length')) > MAX_PRELOAD_BYTES) {
-            if (res.body) res.body.cancel();
+            abort.abort();
             return; // Too big to hold in memory; it will be streamed instead
         }
         const blob = await res.blob();
-        // The user may have picked another song in the meantime
         if (state.nextTrack === track) track.blobUrl = URL.createObjectURL(blob);
     } catch (err) {
+        if (state.nextTrack !== track) return;
         console.warn('Could not preload the next song:', err);
-        if (state.nextTrack === track) state.nextTrack = null;
+        state.nextTrack = null;
+        // Not available on YouTube: drop it now rather than when it's needed
+        if (err.unplayable) state.queue.remove(song.id);
+        state.preloadRetryAt = Date.now() + 10000;
     }
 }
 
 function clearNextTrack() {
-    if (state.nextTrack && state.nextTrack.blobUrl) URL.revokeObjectURL(state.nextTrack.blobUrl);
+    if (!state.nextTrack) return;
+    state.nextTrack.abort.abort();
+    if (state.nextTrack.blobUrl) URL.revokeObjectURL(state.nextTrack.blobUrl);
     state.nextTrack = null;
+}
+
+// --- YouTube songs from For You and Discover ---
+
+function toPreviewSong(item) {
+    return {
+        id: `youtube:${item.id}`,
+        videoId: item.id,
+        title: item.title,
+        artist: item.channel || 'YouTube',
+        thumbnail: item.thumbnail || `https://img.youtube.com/vi/${item.id}/mqdefault.jpg`,
+        duration: item.durationSeconds || 0,
+        isPreview: true
+    };
+}
+
+// Asks the server where to stream a song from. This can take several seconds.
+async function lookUpStream(song) {
+    const url = encodeURIComponent(`https://www.youtube.com/watch?v=${song.videoId}`);
+    const res = await authFetch(`/api/stream-url?url=${url}`);
+    if (!res || !res.ok) {
+        const err = new Error('Could not get stream URL');
+        err.unplayable = Boolean(res) && (res.status === 400 || res.status === 500);
+        throw err;
+    }
+    const data = await res.json();
+    if (data.duration) song.duration = data.duration;
+    return data.streamUrl;
+}
+
+// Five seconds of silence, made on first use
+function silence() {
+    if (!silence.url) {
+        const rate = 8000;
+        const size = rate * 5;
+        const wav = new DataView(new ArrayBuffer(44 + size));
+        const text = (at, value) => [...value].forEach((c, i) => wav.setUint8(at + i, c.charCodeAt(0)));
+        text(0, 'RIFF'); wav.setUint32(4, 36 + size, true); text(8, 'WAVEfmt ');
+        wav.setUint32(16, 16, true); wav.setUint16(20, 1, true); wav.setUint16(22, 1, true);
+        wav.setUint32(24, rate, true); wav.setUint32(28, rate, true);
+        wav.setUint16(32, 1, true); wav.setUint16(34, 8, true);
+        text(36, 'data'); wav.setUint32(40, size, true);
+        new Uint8Array(wav.buffer, 44).fill(128);
+        silence.url = URL.createObjectURL(new Blob([wav], { type: 'audio/wav' }));
+    }
+    return silence.url;
+}
+
+// Looks up a YouTube song and plays it. Silence plays in the meantime: phones
+// only let a page start sound right after a tap, or while it is already playing.
+async function loadPreview(song, retry = null) {
+    setAudioSource(silence());
+    state.loading = true;
+    state.audio.loop = true;
+    state.audio.play().catch(() => {});
+
+    const cancelled = () => state.currentSong !== song || !state.loading;
+    let src = null;
+    for (const delay of RETRY_DELAYS_MS) {
+        await new Promise(resolve => setTimeout(resolve, delay));
+        if (cancelled()) return; // Another song was picked
+        try {
+            src = await lookUpStream(song);
+            break;
+        } catch (err) {
+            console.error(err);
+            if (cancelled()) return;
+            if (err.unplayable) return skipUnplayable(song);
+        }
+    }
+    if (cancelled()) return;
+    if (!src) return stopPreview();
+    setAudioSource(src);
+    if (retry) state.retry = { ...retry, timer: null };
+    if (state.isPlaying) state.audio.play().catch(onPlayRejected);
+}
+
+// Moves past a YouTube song that won't play, unless they all seem to fail
+function skipUnplayable(song) {
+    state.failedInARow += 1;
+    state.queue.remove(song.id);
+    if (state.isPlaying && state.failedInARow < 3 && state.queue.next()) {
+        showToast(`Could not play ${song.title}, skipping`, 'error');
+        playNext();
+        return;
+    }
+    stopPreview();
+}
+
+function stopPreview() {
+    state.audio.pause();
+    state.loading = false;
+    setPaused();
+    showToast('Error playing preview', 'error');
+}
+
+// For You and Discover never run out: they go on with songs YouTube Music
+// recommends after the last one in the queue.
+function needsMoreSongs() {
+    return ['foryou', 'discover'].includes(state.queue.source) && state.queue.remaining() < 2;
+}
+
+let extending = null;
+function extendQueue() {
+    if (!extending) extending = addRecommendedSongs().finally(() => { extending = null; });
+    return extending;
+}
+
+async function addRecommendedSongs() {
+    const { queue } = state;
+    const list = queue.list;
+    const last = queue.last();
+    if (!last) return;
+    let items = [];
+    try {
+        const res = await authFetch(`/api/up-next?videoId=${last.videoId}`);
+        if (res && res.ok) items = (await res.json()).items;
+    } catch (err) {
+        console.warn('Could not get recommended songs:', err);
+    }
+    if (queue.list !== list) return; // Something else started playing
+    const added = queue.append(items.map(toPreviewSong));
+    // No recommendations, e.g. for a video that isn't music
+    if (!added && queue.source === 'discover') queue.append(state.searchResults.map(toPreviewSong));
 }
 
 // Plays a song from a list and queues the rest of that list. `source` is
 // 'library' or a playlist id.
 function playFrom(source, songs, index) {
     if (index < 0 || index >= songs.length) return;
-    playSong(state.queue.start(source, songs, index));
+    return playSong(state.queue.start(source, songs, index));
 }
 
 // Plays a song that is already in the queue.
@@ -1176,28 +1347,34 @@ function playSong(song) {
     state.queue.moveTo(song);
     state.currentSong = song;
     
-    const { filename } = state.currentSong;
-    if (!filename) {
-        state.audio.pause();
-        setPaused();
-        showToast('Audio file not found', 'error');
-        return;
-    }
-
+    state.isPlaying = true;
+    updateMediaSession();
     // Pause background downloads while streaming to avoid bandwidth starvation
     sendSyncMessage('PAUSE_SYNC');
 
-    const preloaded = state.nextTrack && state.nextTrack.filename === filename ? state.nextTrack.blobUrl : null;
-    if (preloaded) {
+    const track = state.nextTrack && state.nextTrack.id === song.id ? state.nextTrack : null;
+    if (track && (track.blobUrl || track.src)) {
         state.nextTrack = null; // The player owns the blob from here
-        setAudioSource(preloaded, preloaded);
+        if (!track.blobUrl) track.abort.abort();
+        setAudioSource(track.blobUrl || track.src, track.blobUrl);
     } else {
         clearNextTrack();
-        setAudioSource(`/audio/${filename}`);
+        if (song.isPreview) {
+            updatePlayerUI();
+            updatePlayButtonUI();
+            updateLibraryPlayingState();
+            showPlayerBar();
+            return loadPreview(song);
+        }
+        if (!song.filename) {
+            state.audio.pause();
+            setPaused();
+            showToast('Audio file not found', 'error');
+            return;
+        }
+        setAudioSource(`/audio/${song.filename}`);
     }
-    
-    state.isPlaying = true;
-    updateMediaSession();
+
     state.audio.play().catch(onPlayRejected);
 }
 
@@ -1218,7 +1395,12 @@ function togglePlay() {
     }
 }
 
-function playNext() {
+async function playNext() {
+    const song = state.currentSong;
+    if (needsMoreSongs()) {
+        await extendQueue();
+        if (state.currentSong !== song) return; // Another song was picked meanwhile
+    }
     const next = state.queue.next();
     if (next) playSong(next);
     else playFrom('library', state.songs, 0);
@@ -1316,9 +1498,9 @@ function updateLibraryPlayingState() {
 }
 
 function updateProgress() {
-    if (!state.audio.duration) return;
+    if (!trackDuration()) return;
     
-    const percent = (state.audio.currentTime / state.audio.duration) * 100;
+    const percent = (state.audio.currentTime / trackDuration()) * 100;
     const currentText = formatTime(state.audio.currentTime);
 
     DOM.player.progressBar.style.width = `${percent}%`;
@@ -1355,8 +1537,10 @@ async function performYTSearch() {
             return;
         }
         
+        state.searchResults = data.results;
         data.results.forEach(item => {
-            DOM.search.results.appendChild(createTrackCard(item));
+            const play = () => playFrom('discover', [toPreviewSong(item)], 0);
+            DOM.search.results.appendChild(createTrackCard(item, play));
         });
         
     } catch (err) {
@@ -1368,8 +1552,9 @@ async function performYTSearch() {
     }
 }
 
-// A YouTube song or video with Play and Save buttons, used by Discover and For You
-function createTrackCard(item) {
+// A YouTube song or video with Play and Save buttons, used by Discover and For
+// You. `play` starts the song, and may return a promise.
+function createTrackCard(item, play) {
     const card = document.createElement('div');
     card.className = 'search-result-card';
     const vidUrl = item.url || `https://youtube.com/watch?v=${item.id}`;
@@ -1396,7 +1581,7 @@ function createTrackCard(item) {
         const btn = e.currentTarget;
         const originalText = btn.textContent;
         btn.textContent = '...';
-        playPreview(btn.dataset.url, item).finally(() => {
+        Promise.resolve(play()).finally(() => {
             btn.textContent = originalText;
         });
     });
@@ -1475,6 +1660,8 @@ function renderRecommendations(groups) {
         renderEmptyState(container, 'Save a song from YouTube and recommendations based on it will appear here.');
         return;
     }
+    // Playing one song goes on through the rest of the page
+    const songs = groups.flatMap(group => group.items).map(toPreviewSong);
     groups.forEach(group => {
         const section = document.createElement('section');
         section.className = 'foryou-group';
@@ -1483,7 +1670,8 @@ function renderRecommendations(groups) {
         const cards = document.createElement('div');
         cards.className = 'search-results';
         group.items.forEach(item => {
-            cards.appendChild(createTrackCard({ ...item, duration: formatTime(item.durationSeconds) }));
+            const play = () => playFrom('foryou', songs, songs.findIndex(s => s.videoId === item.id));
+            cards.appendChild(createTrackCard({ ...item, duration: formatTime(item.durationSeconds) }, play));
         });
         section.append(heading, cards);
         container.appendChild(section);
@@ -1513,51 +1701,6 @@ async function addTrack(e) {
     if (saved) {
         input.value = '';
         if (!DOM.forYou.groups.querySelector('.search-result-card')) fetchRecommendations();
-    }
-}
-
-async function playPreview(url, item, forceRefresh = false) {
-    showToast('Loading preview...', 'info');
-    try {
-        const query = forceRefresh
-            ? `url=${encodeURIComponent(url)}&refresh=true`
-            : `url=${encodeURIComponent(url)}`;
-        const res = await authFetch(`/api/stream-url?${query}`);
-        if (!res || !res.ok) throw new Error('Could not get stream URL');
-        const data = await res.json();
-
-        const tempSong = {
-            id: 'preview',
-            title: data.title || item.title,
-            artist: data.artist || item.channel || 'Preview',
-            thumbnail: data.thumbnail || item.thumbnail,
-            duration: data.duration,
-            isPreview: true
-        };
-
-        state.currentSong = tempSong;
-        state.queue.detach();
-        
-        updateMediaSession();
-        setAudioSource(data.streamUrl);
-        state.audio.play().catch(err => {
-            if (err.name === 'AbortError') return; // Another song was picked
-            // A cached stream URL can occasionally expire early or get
-            // rejected by YouTube. If this was a cached response, retry
-            // once with a fresh yt-dlp lookup before giving up.
-            if (data.cached && !forceRefresh) {
-                console.warn('Cached stream URL failed, retrying with a fresh one...', err);
-                playPreview(url, item, true);
-                return;
-            }
-            console.error(err);
-            setPaused();
-            showToast('Error playing preview', 'error');
-        });
-
-    } catch (err) {
-        console.error(err);
-        showToast('Error loading preview', 'error');
     }
 }
 
