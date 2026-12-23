@@ -70,12 +70,21 @@ describe('when the list changes', () => {
   });
 });
 
-describe('previews', () => {
-  it('returns to the queue where it left off', () => {
-    queue.start('library', list('a', 'b', 'c'), 1);
-    queue.detach();
+describe('adding songs to the end', () => {
+  it('skips repeats and counts what is left to play', () => {
+    queue.start('discover', list('a'), 0);
+    assert.equal(queue.remaining(), 0);
+    assert.equal(queue.append(list('a', 'b', 'c', 'b')), 2);
+    assert.equal(queue.remaining(), 2);
+    assert.equal(queue.last().id, 'c');
+    assert.deepEqual([advance(), advance()], ['b', 'c']);
+  });
+
+  it('moves on from a song that is removed while it plays', () => {
+    queue.start('foryou', list('a', 'b', 'c'), 1);
+    queue.remove('b');
     assert.equal(queue.next().id, 'c');
-    assert.equal(queue.previous().id, 'b');
+    assert.equal(queue.previous().id, 'a');
   });
 });
 

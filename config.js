@@ -11,7 +11,7 @@
 //                          browser. Handy on headless servers. Default:
 //                          cookies.txt in the data folder, if it exists.
 //   YTDLP_PLAYER_CLIENTS   YouTube player clients yt-dlp tries, comma-separated.
-//                          "default" leaves the choice to yt-dlp.
+//                          The default, "default", leaves the choice to yt-dlp.
 //   ESOUND_DATA_DIR        Folder for everything that must survive a restart or
 //                          a move: esound.db, downloads/ and .jwt-secret.
 //                          Default: this folder.
@@ -74,7 +74,7 @@ const ytdlpPath = resolveYtdlpPath();
 const defaultCookiesFile = path.join(dataDir, 'cookies.txt');
 const cookiesFile = setting('YTDLP_COOKIES_FILE', 'cookiesFile')
   || (fs.existsSync(defaultCookiesFile) ? defaultCookiesFile : null);
-const playerClients = setting('YTDLP_PLAYER_CLIENTS', 'playerClients') || 'ios,mweb,web';
+const playerClients = setting('YTDLP_PLAYER_CLIENTS', 'playerClients') || 'default';
 const cookiesBrowser = cookiesFile ? null : resolveCookiesBrowser();
 
 // Options shared by every yt-dlp call.

@@ -7,17 +7,19 @@
  */
 class PlayQueue {
     constructor() {
-        this.source = null;    // Where the songs came from: 'library' or a playlist id
+        this.source = null;    // Where the songs came from: 'library', 'foryou', 'discover' or a playlist id
+        this.list = null;      // Changes whenever a new queue is started
         this.songs = [];       // In the order they were listed
         this.order = [];       // In the order they will play
         this.position = -1;    // Place in `order` of the last song played from it
-        this.detached = false; // Playing something that isn't in the queue, e.g. a preview
+        this.detached = false; // The song playing was removed from the queue
         this.shuffled = false;
     }
 
     // Starts a new queue from a list, at the given song.
     start(source, songs, index) {
         this.source = source;
+        this.list = Symbol('queue');
         this.songs = [...songs];
         this.order = this.songs;
         this.position = index;
@@ -32,9 +34,23 @@ class PlayQueue {
         this.detached = false;
     }
 
-    // Something else is playing. The queue keeps its place and goes on after it.
-    detach() {
-        this.detached = true;
+    // Adds songs to the end, leaving out ones already queued. Returns how many
+    // were added.
+    append(songs) {
+        const known = new Set(this.songs.map(s => s.id));
+        const added = songs.filter(s => !known.has(s.id) && known.add(s.id));
+        this.songs = [...this.songs, ...added];
+        this.order = [...this.order, ...added];
+        return added.length;
+    }
+
+    last() {
+        return this.order[this.order.length - 1];
+    }
+
+    // How many songs are still to come before the queue starts over.
+    remaining() {
+        return this.order.length - 1 - this.position;
     }
 
     // Takes over a fresh copy of the list the queue was started from, keeping

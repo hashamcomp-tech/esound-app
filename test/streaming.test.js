@@ -13,11 +13,12 @@ const answer = path.join(fakeDir, 'answer.json');
 const fakeYtdlp = path.join(fakeDir, 'yt-dlp');
 fs.writeFileSync(fakeYtdlp, `#!/bin/sh\necho "$1" >> "${callLog}"\ncat "${answer}"\n`, { mode: 0o755 });
 process.env.YTDLP_PATH = fakeYtdlp;
+process.env.STREAM_TIMEOUT_MS = '300';
 
 const { request, setup, cleanup, createUser } = require('./helpers');
 
 const AUDIO = Buffer.from('0123456789abcdefghij');
-let app, alice, source, refusals;
+let app, alice, source, refusals, redirectTo, body;
 
 const calls = () => (fs.existsSync(callLog) ? fs.readFileSync(callLog, 'utf8').trim().split('\n') : []);
 const lookUp = (id, extra = {}) => request(app)
@@ -34,15 +35,24 @@ before(async () => {
       res.writeHead(403);
       return res.end();
     }
+    if (redirectTo) {
+      res.writeHead(302, { Location: redirectTo });
+      redirectTo = null;
+      return res.end();
+    }
     const [, from, to] = req.headers.range.match(/bytes=(\d+)-(\d*)/);
     const end = to ? Number(to) : AUDIO.length - 1;
-    const body = AUDIO.subarray(Number(from), end + 1);
+    if (body) {
+      res.writeHead(206, { 'Content-Type': 'audio/mp4', 'Content-Length': body.length });
+      return res.end(body);
+    }
+    const part = AUDIO.subarray(Number(from), end + 1);
     res.writeHead(206, {
       'Content-Type': 'audio/mp4',
-      'Content-Length': body.length,
+      'Content-Length': part.length,
       'Content-Range': `bytes ${from}-${end}/${AUDIO.length}`
     });
-    res.end(body);
+    res.end(part);
   });
   await new Promise(resolve => source.listen(0, '127.0.0.1', resolve));
   fs.writeFileSync(answer, JSON.stringify({
@@ -55,6 +65,8 @@ before(async () => {
 
 beforeEach(() => {
   refusals = 0;
+  redirectTo = null;
+  body = null;
   fs.rmSync(callLog, { force: true });
 });
 
@@ -98,6 +110,43 @@ describe('preview streaming', () => {
     refusals = 5;
     const audio = await request(app).get(body.streamUrl);
     assert.equal(audio.status, 502);
+  });
+
+  it('follows YouTube to another server, but nowhere else', async () => {
+    const link = (await lookUp('ddddddddddd')).body.streamUrl;
+    redirectTo = '/audio?moved=1';
+    assert.equal((await request(app).get(link)).status, 200);
+    assert.equal(calls().length, 1);
+
+    refusals = 0;
+    redirectTo = 'http://169.254.169.254/latest';
+    await request(app).get(link);
+    assert.equal(calls().length, 2, 'treats it as a refused link and looks up a new one');
+  });
+
+  it('waits for a player that stops reading for a while', async () => {
+    const link = (await lookUp('eeeeeeeeeee')).body.streamUrl;
+    body = Buffer.alloc(40 * 1024 * 1024, 1);
+    const server = app.listen(0);
+    try {
+      const received = await new Promise((resolve, reject) => {
+        http.get({ port: server.address().port, path: link }, res => {
+          let size = 0;
+          res.on('data', chunk => {
+            if (!size) {
+              res.pause();
+              setTimeout(() => res.resume(), 1000); // Well past the timeout
+            }
+            size += chunk.length;
+          });
+          res.on('end', () => resolve(size));
+          res.on('error', reject);
+        }).on('error', reject);
+      });
+      assert.equal(received, body.length);
+    } finally {
+      server.close();
+    }
   });
 
   it('needs a ticket for that exact video', async () => {

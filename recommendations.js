@@ -60,7 +60,7 @@ function createRecommender({ getUpNexts, now = Date.now }) {
   async function getQueue(videoId) {
     const saved = queues.get(videoId);
     if (saved) return saved.items;
-    const items = (await getUpNexts(videoId)).filter(s => s.videoId && s.name).map(toItem);
+    const items = (await getUpNexts(videoId)).filter(s => s.videoId && s.name && s.videoId !== videoId).map(toItem);
     queues.set(videoId, { items, expiresAt: now() + QUEUE_TTL_MS });
     return items;
   }
@@ -104,7 +104,7 @@ function createRecommender({ getUpNexts, now = Date.now }) {
   }
 
   // songs: the user's library, newest first.
-  return async function recommend(userId, songs, { refresh = false } = {}) {
+  async function recommend(userId, songs, { refresh = false } = {}) {
     sweep();
     const saved = results.get(userId);
     if (saved && (!refresh || now() - saved.createdAt < MIN_REFRESH_MS)) {
@@ -119,7 +119,10 @@ function createRecommender({ getUpNexts, now = Date.now }) {
     const groups = await build(songs);
     if (groups.length) results.set(userId, { groups, createdAt: now() });
     return groups;
-  };
+  }
+
+  // upNext(videoId) resolves to the songs YouTube Music would play after one.
+  return { recommend, upNext: getQueue };
 }
 
 module.exports = { createRecommender };
