@@ -1,7 +1,8 @@
 const Database = require('better-sqlite3');
 const path = require('path');
+const { dataDir } = require('./config');
 
-const DB_PATH = process.env.ESOUND_DB_PATH || path.join(__dirname, 'esound.db');
+const DB_PATH = process.env.ESOUND_DB_PATH || path.join(dataDir, 'esound.db');
 
 let db = null;
 

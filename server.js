@@ -6,6 +6,7 @@ const { v4: uuid } = require('uuid');
 const multer = require('multer');
 const config = require('./config');
 const { youtubedl } = config;
+const { proxyAudio } = require('./stream-proxy');
 const YouTube = require('youtube-sr').default;
 const YTMusic = require('ytmusic-api');
 const ytmusic = new YTMusic();
@@ -17,7 +18,7 @@ const db = require('./db');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const downloadsDir = process.env.ESOUND_DOWNLOADS_DIR || path.join(__dirname, 'downloads');
+const downloadsDir = process.env.ESOUND_DOWNLOADS_DIR || path.join(config.dataDir, 'downloads');
 
 // ─── Stream URL Cache ─────────────────────────────────────────────────────────
 // Resolved YouTube stream URLs are valid for several hours. Caching them by
@@ -27,16 +28,25 @@ const downloadsDir = process.env.ESOUND_DOWNLOADS_DIR || path.join(__dirname, 'd
 const STREAM_CACHE_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
 const streamUrlCache = new Map(); // videoId -> { data, expiresAt }
 
+const YOUTUBE_HOSTS = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be']);
+
+// Returns the video ID of a YouTube link, or null for anything else. User
+// input only reaches yt-dlp as a URL rebuilt from this ID, so it can't smuggle
+// in command-line options or point the server at other addresses.
 function extractVideoId(url) {
   try {
     const u = new URL(url);
-    if (u.hostname.includes('youtu.be')) {
-      return u.pathname.slice(1);
-    }
-    return u.searchParams.get('v');
+    if (!['http:', 'https:'].includes(u.protocol) || !YOUTUBE_HOSTS.has(u.hostname)) return null;
+    const fromPath = u.pathname.match(/^\/(?:shorts|live|embed)\/([^/]+)/);
+    const id = u.hostname === 'youtu.be' ? u.pathname.slice(1) : fromPath ? fromPath[1] : u.searchParams.get('v');
+    return /^[\w-]{11}$/.test(id || '') ? id : null;
   } catch {
     return null;
   }
+}
+
+function watchUrl(videoId) {
+  return `https://www.youtube.com/watch?v=${videoId}`;
 }
 
 function getCachedStreamInfo(videoId) {
@@ -66,7 +76,7 @@ setInterval(() => {
 // JWT secret. Use JWT_SECRET from the environment if set; otherwise generate a
 // random secret on first run and keep it in .jwt-secret (readable only by the
 // owner) so tokens survive restarts. There is no hardcoded fallback.
-const JWT_SECRET_FILE = path.join(__dirname, '.jwt-secret');
+const JWT_SECRET_FILE = path.join(config.dataDir, '.jwt-secret');
 
 function loadJwtSecret() {
   const fromEnv = process.env.JWT_SECRET;
@@ -88,6 +98,16 @@ function loadJwtSecret() {
 }
 
 const JWT_SECRET = loadJwtSecret();
+
+// An <audio> element can't send the login header, so /api/stream-url hands out
+// a short-lived ticket for one video. Tickets are signed with their own key so
+// they can never be used as a login token.
+const STREAM_TICKET_SECRET = crypto.createHmac('sha256', JWT_SECRET).update('stream-ticket').digest('hex');
+
+function streamPath(videoId) {
+  const ticket = jwt.sign({ videoId }, STREAM_TICKET_SECRET, { expiresIn: '6h' });
+  return `/api/stream/${videoId}?ticket=${ticket}`;
+}
 
 // Ensure downloads directory exists
 if (!fs.existsSync(downloadsDir)) {
@@ -247,11 +267,11 @@ app.get('/api/songs', requireAuth, (req, res) => {
 });
 
 app.post('/api/download', requireAuth, async (req, res) => {
-  const { url } = req.body;
-
-  if (!url || (!url.includes('youtube.com') && !url.includes('youtu.be'))) {
+  const videoId = extractVideoId(req.body.url);
+  if (!videoId) {
     return res.status(400).json({ error: 'Invalid YouTube URL' });
   }
+  const url = watchUrl(videoId);
 
   try {
     // Get metadata
@@ -346,6 +366,7 @@ app.get('/api/search', requireAuth, async (req, res) => {
         views: v.views
       }));
     } else {
+      await ensureYtmusic();
       const searchResults = await ytmusic.searchSongs(q);
       results = searchResults.slice(0, 12).map(v => {
         const bestThumbnail = v.thumbnails && v.thumbnails.length > 0
@@ -370,41 +391,72 @@ app.get('/api/search', requireAuth, async (req, res) => {
   }
 });
 
-app.get('/api/stream-url', requireAuth, async (req, res) => {
-  const url = req.query.url;
-  if (!url) return res.status(400).json({ error: 'URL required' });
-
-  const videoId = extractVideoId(url);
-  const forceRefresh = req.query.refresh === 'true';
-
+// Looks up where YouTube serves a video's audio, reusing recent answers.
+async function resolveStream(videoId, forceRefresh = false) {
   if (!forceRefresh) {
     const cached = getCachedStreamInfo(videoId);
-    if (cached) {
-      return res.json({ ...cached, cached: true });
-    }
+    if (cached) return { info: cached, cached: true };
   }
 
+  const raw = await youtubedl(watchUrl(videoId), {
+    dumpSingleJson: true,
+    format: 'bestaudio[acodec!=none]/bestaudio/best',
+    ...config.ytdlpBaseOptions()
+  });
+
+  const info = {
+    sourceUrl: raw.url,
+    headers: raw.http_headers || {},
+    title: raw.title,
+    artist: raw.uploader || raw.channel || 'Unknown Artist',
+    duration: raw.duration,
+    thumbnail: raw.thumbnail
+  };
+  setCachedStreamInfo(videoId, info);
+  return { info, cached: false };
+}
+
+app.get('/api/stream-url', requireAuth, async (req, res) => {
+  if (!req.query.url) return res.status(400).json({ error: 'URL required' });
+  const videoId = extractVideoId(req.query.url);
+  if (!videoId) return res.status(400).json({ error: 'Invalid YouTube URL' });
+
   try {
-    const info = await youtubedl(url, {
-      dumpSingleJson: true,
-      format: 'bestaudio[acodec!=none]/bestaudio/best',
-      ...config.ytdlpBaseOptions()
-    });
-
-    const streamInfo = {
-      streamUrl: info.url,
-      title: info.title,
-      artist: info.uploader || info.channel || 'Unknown Artist',
-      duration: info.duration,
-      thumbnail: info.thumbnail
-    };
-
-    setCachedStreamInfo(videoId, streamInfo);
-
-    res.json(streamInfo);
+    const { info, cached } = await resolveStream(videoId, req.query.refresh === 'true');
+    const { title, artist, duration, thumbnail } = info;
+    res.json({ streamUrl: streamPath(videoId), title, artist, duration, thumbnail, ...(cached && { cached }) });
   } catch (error) {
     console.error('Stream URL error:', error);
     res.status(500).json({ error: error.message });
+  }
+});
+
+// Relays a preview's audio. YouTube ties its audio links to the address that
+// asked for them, so a phone can't use a link looked up by a remote server.
+app.get('/api/stream/:videoId', async (req, res) => {
+  const { videoId } = req.params;
+  try {
+    const ticket = jwt.verify(String(req.query.ticket || ''), STREAM_TICKET_SECRET);
+    if (ticket.videoId !== videoId) throw new Error('Ticket is for another video');
+  } catch {
+    return res.status(401).json({ error: 'Invalid or expired stream ticket' });
+  }
+
+  try {
+    const { info, cached } = await resolveStream(videoId);
+    const sent = await proxyAudio(info, req, res);
+    if (sent) return;
+    // YouTube refused the link. If it was a saved one, look up a new one.
+    if (cached) {
+      const fresh = await resolveStream(videoId, true);
+      if (await proxyAudio(fresh.info, req, res)) return;
+    }
+    streamUrlCache.delete(videoId);
+    res.status(502).json({ error: 'YouTube refused to send this audio' });
+  } catch (error) {
+    console.error('Stream error:', error);
+    if (res.headersSent) res.destroy();
+    else res.status(502).json({ error: 'Could not stream this audio' });
   }
 });
 
@@ -531,9 +583,27 @@ app.get('/api/users', requireAuth, (req, res) => {
 
 // ─── Start server ─────────────────────────────────────────────────────────────
 
+// Connects to YouTube Music on first use. Your library must keep working when
+// YouTube is unreachable or blocks this server, so a failure here only affects
+// search, and the next search tries again.
+let ytmusicReady = null;
+
+function ensureYtmusic() {
+  if (!ytmusicReady) {
+    ytmusicReady = ytmusic.initialize().then(() => {
+      console.log('YouTube Music API initialized.');
+    }).catch(err => {
+      ytmusicReady = null;
+      throw err;
+    });
+  }
+  return ytmusicReady;
+}
+
 async function main() {
-  await ytmusic.initialize();
-  console.log('YouTube Music API initialized.');
+  ensureYtmusic().catch(err => {
+    console.warn(`WARNING: YouTube Music is unreachable, search will retry: ${err.message}`);
+  });
 
   await db.initialize();
   console.log('Database initialized.');
@@ -564,7 +634,7 @@ async function main() {
     console.log('========================================');
   }
 
-  app.listen(PORT, () => {
+  const server = app.listen(PORT, () => {
     let lanIp = 'localhost';
     const interfaces = os.networkInterfaces();
 
@@ -584,6 +654,14 @@ async function main() {
       console.warn(`\nWARNING: yt-dlp could not be run from ${config.ytdlpPath}. Set YTDLP_PATH to its location.\n`);
     }
   });
+
+  // Containers are stopped with SIGTERM, which Node ignores as process 1.
+  for (const signal of ['SIGTERM', 'SIGINT']) {
+    process.once(signal, () => {
+      server.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 5000).unref();
+    });
+  }
 }
 
 // Only start listening when run directly (`node server.js`), so tests can

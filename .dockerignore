@@ -1,0 +1,13 @@
+.git
+.github
+node_modules
+downloads
+esound.db*
+*.log
+*.tar
+.env
+.jwt-secret
+cookies.txt
+esound.config.json
+.DS_Store
+test

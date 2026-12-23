@@ -24,3 +24,33 @@ jobs:
           YOUTUBE_DL_SKIP_DOWNLOAD: 'true'
       - name: Run tests
         run: npm test
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: docker build -t esound .
+      - name: Start with an empty data volume
+        run: |
+          docker run -d --name esound -p 3000:3000 -v data:/data -e ADMIN_PASSWORD=ci-only-password esound
+          curl -fsS --retry 20 --retry-delay 1 --retry-all-errors http://localhost:3000/api/status
+      - name: Check yt-dlp, ffmpeg and the unprivileged user
+        run: |
+          docker logs esound
+          docker exec esound yt-dlp --version
+          docker exec esound yt-dlp --verbose --simulate 2>&1 | grep -i "JS runtimes: node"
+          docker exec esound ffmpeg -version | head -1
+          test "$(docker exec esound stat -c %U /proc/1 /data/esound.db | sort -u)" = node
+      - name: Move the library to a second server
+        run: |
+          docker exec esound node scripts/library.js export /data/library.tar
+          docker cp esound:/data/library.tar library.tar
+          docker run -d --name second -p 3001:3000 -v data2:/data esound
+          curl -fsS --retry 20 --retry-delay 1 --retry-all-errors http://localhost:3001/api/status
+          docker cp library.tar second:/data/library.tar
+          docker exec second node scripts/library.js import /data/library.tar
+          docker restart second
+          curl -fsS --retry 20 --retry-delay 1 --retry-all-errors http://localhost:3001/api/status
+          curl -fsS -H 'Content-Type: application/json' \
+            -d '{"username":"admin","password":"ci-only-password"}' http://localhost:3001/api/auth/login > /dev/null
