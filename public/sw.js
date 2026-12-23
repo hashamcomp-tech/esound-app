@@ -200,98 +200,112 @@ self.addEventListener('fetch', (event) => {
 
 // --- Messages from the page ---
 
+// Saving songs for offline use happens one at a time, and only while nothing is
+// playing: the downloads would otherwise compete with the song being streamed.
 let syncPaused = false;
+let syncQueue = [];
+let syncing = null;
+let currentDownload = null;
+
+function pauseSync() {
+  syncPaused = true;
+  if (currentDownload) currentDownload.abort();
+}
+
+// Downloads a song in full. Returns false if it has to be tried again later.
+async function saveSong(audioCache, audioUrl) {
+  currentDownload = new AbortController();
+  try {
+    const res = await fetch(audioUrl, { signal: currentDownload.signal });
+    if (!res || res.status !== 200) return true;
+
+    // Read the ENTIRE body into memory first to guarantee
+    // we only cache fully-downloaded files (never partials).
+    const buf = await res.arrayBuffer();
+
+    // Verify the download is complete: if the server sent
+    // a Content-Length header, the buffer size must match.
+    const expectedLen = parseInt(res.headers.get('content-length'), 10);
+    if (expectedLen && buf.byteLength < expectedLen) {
+      console.warn(`[sw] Incomplete download for ${audioUrl}: got ${buf.byteLength}/${expectedLen}`);
+      return true;
+    }
+
+    // Build a fresh Response from the complete buffer so
+    // cache.put() never receives a half-streamed body.
+    await audioCache.put(audioUrl, new Response(buf, {
+      status: 200,
+      headers: {
+        'Content-Type': res.headers.get('Content-Type') || 'audio/mpeg',
+        'Content-Length': buf.byteLength
+      }
+    }));
+  } catch (e) {
+    if (syncPaused) return false; // Stopped because a song started playing
+    console.warn(`[sw] Failed to cache ${audioUrl}:`, e);
+  } finally {
+    currentDownload = null;
+  }
+  return true;
+}
+
+async function syncSongs(client) {
+  const imageCache = await caches.open(IMAGE_CACHE);
+  const audioCache = await caches.open(AUDIO_CACHE);
+
+  while (syncQueue.length > 0) {
+    const song = syncQueue[0];
+
+    if (song.filename) {
+      const audioUrl = `/audio/${song.filename}`;
+      const notify = (type) => { if (client) client.postMessage({ type, filename: song.filename }); };
+
+      if (!await audioCache.match(audioUrl)) {
+        while (syncPaused) {
+          await new Promise((r) => setTimeout(r, 1000));
+        }
+        // The list may have been replaced during the wait
+        if (syncQueue[0] !== song) continue;
+
+        notify('SYNC_START');
+        const done = await saveSong(audioCache, audioUrl);
+        if (!done) continue;
+
+        // Breathing room between downloads
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      notify('SYNC_DONE');
+    }
+
+    // Cache thumbnail (fire-and-forget, small files)
+    if (song.thumbnail && !await imageCache.match(song.thumbnail)) {
+      fetch(song.thumbnail, { mode: 'no-cors' })
+        .then((res) => {
+          if (res) imageCache.put(song.thumbnail, res);
+        })
+        .catch(() => {});
+    }
+
+    if (syncQueue[0] === song) syncQueue.shift();
+  }
+}
 
 self.addEventListener('message', (event) => {
   const data = event.data || {};
 
-  if (data.type === 'PAUSE_SYNC') {
-    syncPaused = true;
-  }
+  if (data.type === 'PAUSE_SYNC') pauseSync();
 
   if (data.type === 'RESUME_SYNC') {
     syncPaused = false;
   }
 
   if (data.type === 'CACHE_SONGS' && Array.isArray(data.songs)) {
-    event.waitUntil(
-      (async () => {
-        const imageCache = await caches.open(IMAGE_CACHE);
-        const audioCache = await caches.open(AUDIO_CACHE);
-        const client = event.source;
-
-        for (const song of data.songs) {
-          // Cache thumbnail (fire-and-forget, small files)
-          if (song.thumbnail) {
-            const has = await imageCache.match(song.thumbnail);
-            if (!has) {
-              fetch(song.thumbnail, { mode: 'no-cors' })
-                .then((res) => {
-                  if (res) imageCache.put(song.thumbnail, res);
-                })
-                .catch(() => {});
-            }
-          }
-
-          if (song.filename) {
-            const audioUrl = `/audio/${song.filename}`;
-            const hasAudio = await audioCache.match(audioUrl);
-
-            if (hasAudio) {
-              // Already cached — just tell the page
-              if (client) client.postMessage({ type: 'SYNC_DONE', filename: song.filename });
-              continue;
-            }
-
-            // Wait while the user is actively streaming to avoid
-            // saturating the connection and causing playback stutters.
-            while (syncPaused) {
-              await new Promise((r) => setTimeout(r, 1000));
-            }
-
-            if (client) client.postMessage({ type: 'SYNC_START', filename: song.filename });
-
-            try {
-              const res = await fetch(audioUrl);
-
-              if (res && res.status === 200) {
-                // Read the ENTIRE body into memory first to guarantee
-                // we only cache fully-downloaded files (never partials).
-                const buf = await res.arrayBuffer();
-
-                // Verify the download is complete: if the server sent
-                // a Content-Length header, the buffer size must match.
-                const expectedLen = parseInt(res.headers.get('content-length'), 10);
-                if (expectedLen && buf.byteLength < expectedLen) {
-                  console.warn(`[sw] Incomplete download for ${song.filename}: got ${buf.byteLength}/${expectedLen}`);
-                  if (client) client.postMessage({ type: 'SYNC_DONE', filename: song.filename });
-                  continue; // skip caching, try again next time
-                }
-
-                // Build a fresh Response from the complete buffer so
-                // cache.put() never receives a half-streamed body.
-                const completeResponse = new Response(buf, {
-                  status: 200,
-                  headers: {
-                    'Content-Type': res.headers.get('Content-Type') || 'audio/mpeg',
-                    'Content-Length': buf.byteLength
-                  }
-                });
-                await audioCache.put(audioUrl, completeResponse);
-              }
-            } catch (e) {
-              console.warn(`[sw] Failed to cache ${song.filename}:`, e);
-            }
-
-            if (client) client.postMessage({ type: 'SYNC_DONE', filename: song.filename });
-
-            // Breathing room between downloads — give the network a
-            // moment to service any in-flight playback requests.
-            await new Promise((r) => setTimeout(r, 500));
-          }
-        }
-      })()
-    );
+    // The browser may have restarted this worker, which forgets the pause
+    if (data.playing) pauseSync();
+    // A newer list replaces the old one instead of downloading beside it
+    syncQueue = [...data.songs];
+    if (!syncing) syncing = syncSongs(event.source).finally(() => { syncing = null; });
+    event.waitUntil(syncing);
   }
 
   if (data.type === 'SKIP_WAITING') {
