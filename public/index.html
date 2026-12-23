@@ -85,6 +85,10 @@
                     <svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' class="nav-icon"><path d='M9 18V5l12-2v13'/><circle cx='6' cy='18' r='3'/><circle cx='18' cy='16' r='3'/></svg>
                     Library
                 </button>
+                <button class="nav-btn" data-view="foryou">
+                    <svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' class="nav-icon"><path d='M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z'/></svg>
+                    For You
+                </button>
                 <button class="nav-btn" data-view="search">
                     <svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' class="nav-icon"><circle cx='11' cy='11' r='8'/><path d='M21 21l-4.35-4.35'/></svg>
                     Discover
@@ -150,6 +154,26 @@
                 <div id="song-list" class="song-list">
                     <!-- Populated by JS -->
                 </div>
+            </div>
+
+            <div id="view-foryou" class="view hidden-view">
+                <div class="view-header">
+                    <h1>For You</h1>
+                    <div class="library-controls">
+                        <form class="search-box large" id="add-track-form">
+                            <svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'><line x1='12' y1='5' x2='12' y2='19'/><line x1='5' y1='12' x2='19' y2='12'/></svg>
+                            <input type="text" id="add-track-input" placeholder="Paste a YouTube link or search..." aria-label="Add a track">
+                            <button type="submit" id="add-track-btn" class="primary-btn small">Add</button>
+                        </form>
+                        <div class="sort-controls">
+                            <button class="sort-btn" id="foryou-refresh" type="button">Refresh</button>
+                        </div>
+                    </div>
+                </div>
+                <div id="foryou-loading" class="loading-indicator hidden">
+                    <div class="spinner"></div>
+                </div>
+                <div id="foryou-groups"></div>
             </div>
 
             <div id="view-search" class="view hidden-view">

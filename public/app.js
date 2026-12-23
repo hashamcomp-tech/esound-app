@@ -136,6 +136,8 @@ function logout() {
     document.getElementById('auth-screen').classList.remove('hidden');
     document.getElementById('login-username').value = '';
     document.getElementById('login-password').value = '';
+    DOM.forYou.groups.innerHTML = '';
+    state.forYou.userId = null;
 }
 
 function showApp(user) {
@@ -145,6 +147,7 @@ function showApp(user) {
     // Update sidebar user display
     document.getElementById('user-name').textContent = user.username;
     document.getElementById('user-avatar').textContent = user.username[0];
+    refreshForYouIfStale();
 }
 
 async function checkAuth() {
@@ -188,6 +191,7 @@ const state = {
     currentBlobUrl: null,
     retry: { attempts: 0, position: 0, failedAt: 0, timer: null },
     playerVisible: false,
+    forYou: { userId: null, loadedAt: 0, loading: false },
     // Playlists
     playlists: [],
     currentPlaylistId: null
@@ -197,6 +201,7 @@ const state = {
 const DOM = {
     views: {
         library: document.getElementById('view-library'),
+        foryou: document.getElementById('view-foryou'),
         search: document.getElementById('view-search'),
         download: document.getElementById('view-download')
     },
@@ -210,7 +215,7 @@ const DOM = {
     library: {
         songList: document.getElementById('song-list'),
         search: document.getElementById('library-search'),
-        sortBtns: document.querySelectorAll('.sort-btn'),
+        sortBtns: document.querySelectorAll('#view-library .sort-btn'),
         count: document.getElementById('song-count'),
         loading: document.getElementById('library-loading')
     },
@@ -220,6 +225,14 @@ const DOM = {
         btn: document.getElementById('yt-search-btn'),
         results: document.getElementById('search-results'),
         loading: document.getElementById('search-loading')
+    },
+    forYou: {
+        form: document.getElementById('add-track-form'),
+        input: document.getElementById('add-track-input'),
+        addBtn: document.getElementById('add-track-btn'),
+        refreshBtn: document.getElementById('foryou-refresh'),
+        groups: document.getElementById('foryou-groups'),
+        loading: document.getElementById('foryou-loading')
     },
     download: {
         input: document.getElementById('url-input'),
@@ -483,6 +496,12 @@ function setupEventListeners() {
         if (e.key === 'Enter') performYTSearch();
     });
 
+    // For You
+    DOM.forYou.form.addEventListener('submit', addTrack);
+    DOM.forYou.refreshBtn.addEventListener('click', () => fetchRecommendations({ refresh: true }));
+    setInterval(refreshForYouIfStale, 60 * 1000);
+    document.addEventListener('visibilitychange', refreshForYouIfStale);
+
     // Download URL
     DOM.download.btn.addEventListener('click', performDownload);
     DOM.download.input.addEventListener('keypress', (e) => {
@@ -668,6 +687,8 @@ function switchView(viewName) {
             DOM.views[key].classList.add('hidden-view');
         }
     });
+
+    refreshForYouIfStale();
 }
 
 function openMobileSidebar() {
@@ -1382,53 +1403,7 @@ async function performYTSearch() {
         }
         
         data.results.forEach(item => {
-            const card = document.createElement('div');
-            card.className = 'search-result-card';
-            const vidUrl = item.url || `https://youtube.com/watch?v=${item.id}`;
-            card.innerHTML = `
-                <div class="card-thumb-wrapper">
-                    <img class="card-thumb" src="${item.thumbnail || `https://img.youtube.com/vi/${item.id}/mqdefault.jpg`}" alt="${escapeHtml(item.title)}">
-                    ${item.duration ? `<span class="card-duration">${item.duration}</span>` : ''}
-                </div>
-                <div class="card-info">
-                    <div class="card-title">${escapeHtml(item.title)}</div>
-                    <div class="card-channel">${escapeHtml(item.channel || 'YouTube')}</div>
-                    <div class="card-actions">
-                        <button class="primary-btn small play-btn-card" data-url="${vidUrl}">
-                            Play
-                        </button>
-                        <button class="primary-btn small dl-btn" data-url="${vidUrl}">
-                            Save
-                        </button>
-                    </div>
-                </div>
-            `;
-            
-            card.querySelector('.play-btn-card').addEventListener('click', (e) => {
-                const btn = e.currentTarget;
-                const originalText = btn.textContent;
-                btn.textContent = '...';
-                playPreview(btn.dataset.url, item).finally(() => {
-                    btn.textContent = originalText;
-                });
-            });
-
-            card.querySelector('.dl-btn').addEventListener('click', (e) => {
-                const btn = e.currentTarget;
-                btn.disabled = true;
-                btn.textContent = 'Downloading...';
-                downloadURL(btn.dataset.url).then(success => {
-                    if (success) {
-                        btn.textContent = 'Downloaded';
-                        btn.style.background = 'var(--success)';
-                    } else {
-                        btn.disabled = false;
-                        btn.textContent = 'Retry';
-                    }
-                });
-            });
-            
-            DOM.search.results.appendChild(card);
+            DOM.search.results.appendChild(createTrackCard(item));
         });
         
     } catch (err) {
@@ -1437,6 +1412,154 @@ async function performYTSearch() {
         renderEmptyState(DOM.search.results, 'An error occurred while searching.');
     } finally {
         DOM.search.loading.classList.add('hidden');
+    }
+}
+
+// A YouTube song or video with Play and Save buttons, used by Discover and For You
+function createTrackCard(item) {
+    const card = document.createElement('div');
+    card.className = 'search-result-card';
+    const vidUrl = item.url || `https://youtube.com/watch?v=${item.id}`;
+    card.innerHTML = `
+        <div class="card-thumb-wrapper">
+            <img class="card-thumb" src="${item.thumbnail || `https://img.youtube.com/vi/${item.id}/mqdefault.jpg`}" alt="${escapeHtml(item.title)}">
+            ${item.duration ? `<span class="card-duration">${item.duration}</span>` : ''}
+        </div>
+        <div class="card-info">
+            <div class="card-title">${escapeHtml(item.title)}</div>
+            <div class="card-channel">${escapeHtml(item.channel || 'YouTube')}</div>
+            <div class="card-actions">
+                <button class="primary-btn small play-btn-card" data-url="${vidUrl}">
+                    Play
+                </button>
+                <button class="primary-btn small dl-btn" data-url="${vidUrl}">
+                    Save
+                </button>
+            </div>
+        </div>
+    `;
+
+    card.querySelector('.play-btn-card').addEventListener('click', (e) => {
+        const btn = e.currentTarget;
+        const originalText = btn.textContent;
+        btn.textContent = '...';
+        playPreview(btn.dataset.url, item).finally(() => {
+            btn.textContent = originalText;
+        });
+    });
+
+    card.querySelector('.dl-btn').addEventListener('click', (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        btn.textContent = 'Downloading...';
+        btn.dataset.saving = 'true';
+        downloadURL(btn.dataset.url).then(success => {
+            delete btn.dataset.saving;
+            if (success) {
+                btn.textContent = 'Downloaded';
+                btn.style.background = 'var(--success)';
+            } else {
+                btn.disabled = false;
+                btn.textContent = 'Retry';
+            }
+        });
+    });
+    return card;
+}
+
+// --- For You ---
+const FOR_YOU_MAX_AGE_MS = 30 * 60 * 1000;
+
+function refreshForYouIfStale() {
+    if (state.currentView !== 'foryou' || document.hidden || !auth.token) return;
+    const { userId, loadedAt } = state.forYou;
+    if (userId === auth.user?.id && Date.now() - loadedAt < FOR_YOU_MAX_AGE_MS) return;
+    fetchRecommendations();
+}
+
+async function fetchRecommendations({ refresh = false } = {}) {
+    const { groups: container, loading, refreshBtn } = DOM.forYou;
+    if (state.forYou.loading) return;
+    // Don't replace a card whose song is still being saved
+    if (container.querySelector('[data-saving]')) return;
+
+    const userId = auth.user?.id;
+    // Never show one user's picks to the next person who signs in
+    if (state.forYou.userId !== userId) container.innerHTML = '';
+    state.forYou = { userId, loadedAt: Date.now(), loading: true };
+    refreshBtn.disabled = true;
+    loading.classList.remove('hidden');
+
+    try {
+        const res = await authFetch(`/api/recommendations${refresh ? '?refresh=true' : ''}`);
+        if (!res || auth.user?.id !== userId) return;
+        if (!res.ok) throw new Error('Recommendations failed');
+        const { groups } = await res.json();
+        if (container.querySelector('[data-saving]')) return;
+        renderRecommendations(groups);
+        // Look again next time the page opens, once something has been saved
+        if (!groups.length) state.forYou.loadedAt = 0;
+    } catch (err) {
+        console.error(err);
+        // Keep earlier picks on screen, and try again in 5 minutes
+        state.forYou.loadedAt = Date.now() - FOR_YOU_MAX_AGE_MS + 5 * 60 * 1000;
+        if (container.querySelector('.search-result-card')) {
+            showToast('Could not refresh recommendations', 'error');
+        } else {
+            renderEmptyState(container, 'Could not load recommendations. Check your connection and tap Refresh.');
+        }
+    } finally {
+        state.forYou.loading = false;
+        refreshBtn.disabled = false;
+        loading.classList.add('hidden');
+    }
+}
+
+function renderRecommendations(groups) {
+    const container = DOM.forYou.groups;
+    container.innerHTML = '';
+    if (!groups.length) {
+        renderEmptyState(container, 'Save a song from YouTube and recommendations based on it will appear here.');
+        return;
+    }
+    groups.forEach(group => {
+        const section = document.createElement('section');
+        section.className = 'foryou-group';
+        const heading = document.createElement('h2');
+        heading.textContent = `Because you saved ${group.basedOn.title}`;
+        const cards = document.createElement('div');
+        cards.className = 'search-results';
+        group.items.forEach(item => {
+            cards.appendChild(createTrackCard({ ...item, duration: formatTime(item.durationSeconds) }));
+        });
+        section.append(heading, cards);
+        container.appendChild(section);
+    });
+}
+
+// Saves a pasted YouTube link, or searches for anything else
+async function addTrack(e) {
+    e.preventDefault();
+    const { input, addBtn } = DOM.forYou;
+    const text = input.value.trim();
+    if (!text || addBtn.disabled) return;
+
+    if (!/^(https?:\/\/)?([\w-]+\.)*(youtube\.com|youtu\.be)\//i.test(text)) {
+        input.value = '';
+        DOM.search.input.value = text;
+        switchView('search');
+        performYTSearch();
+        return;
+    }
+
+    addBtn.disabled = true;
+    addBtn.textContent = 'Adding...';
+    const saved = await downloadURL(/^https?:/i.test(text) ? text : `https://${text}`);
+    addBtn.disabled = false;
+    addBtn.textContent = 'Add';
+    if (saved) {
+        input.value = '';
+        if (!DOM.forYou.groups.querySelector('.search-result-card')) fetchRecommendations();
     }
 }
 

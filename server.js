@@ -6,6 +6,7 @@ const multer = require('multer');
 const config = require('./config');
 const { youtubedl } = config;
 const { proxyAudio } = require('./stream-proxy');
+const { createRecommender } = require('./recommendations');
 const YouTube = require('youtube-sr').default;
 const YTMusic = require('ytmusic-api');
 const ytmusic = new YTMusic();
@@ -387,6 +388,24 @@ app.get('/api/search', requireAuth, async (req, res) => {
     res.json({ results });
   } catch (error) {
     res.status(500).json({ error: error.message });
+  }
+});
+
+const recommend = createRecommender({
+  getUpNexts: async (videoId) => {
+    await ensureYtmusic();
+    return ytmusic.getUpNexts(videoId);
+  }
+});
+
+app.get('/api/recommendations', requireAuth, async (req, res) => {
+  try {
+    const songs = db.getSongs(req.user.id, 'recent');
+    const groups = await recommend(req.user.id, songs, { refresh: req.query.refresh === 'true' });
+    res.json({ groups });
+  } catch (error) {
+    console.error('Recommendations error:', error);
+    res.status(502).json({ error: 'Could not get recommendations from YouTube Music' });
   }
 });
 

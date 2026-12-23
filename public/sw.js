@@ -2,8 +2,8 @@
  * eSound Service Worker
  * Strategy:
  *  - App shell (html/css/js/manifest/icons): network-first, cache fallback
- *  - /api/* (GET, except search & stream-url): network-first, cache fallback
- *  - /api/search, /api/stream-url: network-only (require live YouTube access), fallback to offline json
+ *  - /api/* (GET, except the ones below): network-first, cache fallback
+ *  - /api/search, /api/recommendations, /api/stream-url: network-only (require live YouTube access), fallback to offline json
  *  - /api/stream/*: not handled here (live preview audio, never cached)
  *  - /audio/*: cache-first, so downloaded songs play with no network at all
  *  - Cross-origin fonts & thumbnail images: cache-first, best-effort
@@ -159,7 +159,7 @@ self.addEventListener('fetch', (event) => {
   if (sameOrigin && url.pathname.startsWith('/api/stream/')) return;
 
   if (sameOrigin && url.pathname.startsWith('/api/')) {
-    if (url.pathname.startsWith('/api/search') || url.pathname.startsWith('/api/stream-url')) {
+    if (['/api/search', '/api/recommendations', '/api/stream-url'].includes(url.pathname)) {
       event.respondWith(
         fetch(request).catch(() => jsonOffline('You are offline'))
       );
