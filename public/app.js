@@ -570,6 +570,8 @@ function setupEventListeners() {
             state.retry.attempts = 0; // Playing properly again
         }
         state.lastPosition = state.audio.currentTime;
+        if (state.isPlaying && trackDuration() - state.audio.currentTime < 5) holdLockScreen();
+        else releaseLockScreen();
         preloadWhenBuffered();
         updateProgress();
     });
@@ -1046,8 +1048,29 @@ function onTrackEnd() {
     playNext();
 }
 
+// Changing songs empties the audio element for a moment, and the phone then
+// takes the player off the lock screen, sometimes for good. A second, silent
+// element covers the gap: it starts before a song ends and stops once the next
+// one plays. Every song change starts it, because phones only allow an element
+// to play by itself after a tap has started it once.
+const lockScreenHolder = new Audio();
+
+function holdLockScreen() {
+    if (!lockScreenHolder.paused) return;
+    if (!lockScreenHolder.src) {
+        lockScreenHolder.src = silence();
+        lockScreenHolder.loop = true;
+    }
+    lockScreenHolder.play().catch(() => {}); // Not allowed: carry on without it
+}
+
+function releaseLockScreen() {
+    lockScreenHolder.pause();
+}
+
 function onPlaying() {
     state.isPlaying = true;
+    releaseLockScreen();
     state.failedInARow = 0;
     sendSyncMessage('PAUSE_SYNC');
     updatePlayButtonUI();
@@ -1061,6 +1084,7 @@ function onPlaying() {
 
 function setPaused() {
     state.isPlaying = false;
+    releaseLockScreen();
     sendSyncMessage('RESUME_SYNC');
     cancelRetry();
     updatePlayButtonUI();
@@ -1127,6 +1151,7 @@ function onAudioError() {
         setPaused();
         return;
     }
+    holdLockScreen();
     retry.failedAt = Math.max(state.lastPosition, retry.position);
     clearTimeout(retry.timer);
     retry.timer = setTimeout(reloadTrack, RETRY_DELAYS_MS[retry.attempts]);
@@ -1265,11 +1290,12 @@ async function lookUpStream(song) {
     return data.streamUrl;
 }
 
-// Five seconds of silence, made on first use
+// Thirty seconds of silence, made on first use. Browsers can leave very short
+// sounds, about five seconds, off the lock screen.
 function silence() {
     if (!silence.url) {
         const rate = 8000;
-        const size = rate * 5;
+        const size = rate * 30;
         const wav = new DataView(new ArrayBuffer(44 + size));
         const text = (at, value) => [...value].forEach((c, i) => wav.setUint8(at + i, c.charCodeAt(0)));
         text(0, 'RIFF'); wav.setUint32(4, 36 + size, true); text(8, 'WAVEfmt ');
@@ -1375,6 +1401,7 @@ function playSong(song) {
     state.currentSong = song;
     
     state.isPlaying = true;
+    holdLockScreen();
     updateMediaSession();
     // Offline saving waits while music plays, so it can't starve the stream
     sendSyncMessage('PAUSE_SYNC');
@@ -1424,9 +1451,11 @@ function togglePlay() {
 
 async function playNext() {
     const song = state.currentSong;
-    if (needsMoreSongs()) {
+    if (needsMoreSongs() && state.queue.remaining() < 1) {
+        state.loading = true; // The song that just ended is done, so ignore its events
         await extendQueue();
         if (state.currentSong !== song) return; // Another song was picked meanwhile
+        state.loading = false;
     }
     const next = state.queue.next();
     if (next) playSong(next);
