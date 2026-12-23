@@ -727,6 +727,40 @@ body {
   padding: 6px 10px;
 }
 
+/* For You */
+.foryou-group {
+  margin-bottom: 36px;
+}
+
+.foryou-group h2 {
+  font-size: 1rem;
+  font-weight: 500;
+  margin-bottom: 14px;
+}
+
+/* One swipeable row per group, so a phone doesn't get 32 full-width cards */
+@media (max-width: 768px) {
+  .foryou-group .search-results {
+    display: flex;
+    gap: 12px;
+    margin: 0 -16px;
+    padding: 3px 16px 4px;
+    overflow-x: auto;
+    scroll-snap-type: x proximity;
+    scroll-padding: 0 16px;
+  }
+
+  .foryou-group .search-result-card {
+    flex: 0 0 220px;
+    scroll-snap-align: start;
+  }
+}
+
+.sort-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 /* Download View */
 .download-container {
   max-width: 600px;

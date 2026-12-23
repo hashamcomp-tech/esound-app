@@ -18,7 +18,7 @@
     "uuid": "^10.0.0",
     "youtube-dl-exec": "^3.0.10",
     "youtube-sr": "^4.3.11",
-    "ytmusic-api": "^5.3.1"
+    "ytmusic-api": "^6.0.0"
   },
   "devDependencies": {
     "supertest": "^7.3.2"
