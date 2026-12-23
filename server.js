@@ -2,7 +2,6 @@ const express = require('express');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { v4: uuid } = require('uuid');
 const multer = require('multer');
 const config = require('./config');
 const { youtubedl } = config;
@@ -148,7 +147,7 @@ const storage = multer.diskStorage({
     // Always generate the id on the server. Never build a file path from
     // client input: it allowed path traversal ("../../x") and overwriting
     // another user's file by sending their song id.
-    const id = uuid();
+    const id = crypto.randomUUID();
     req.generatedId = id;
     cb(null, `${id}.mp3`);
   }
@@ -206,7 +205,7 @@ app.post('/api/auth/signup', async (req, res) => {
       return res.status(409).json({ error: 'Email already registered' });
     }
 
-    const id = uuid();
+    const id = crypto.randomUUID();
     const password_hash = await bcrypt.hash(password, 10);
     db.createUser({ id, username, email: email || null, password_hash });
 
@@ -288,7 +287,7 @@ app.post('/api/download', requireAuth, async (req, res) => {
       return res.json({ song: existingSong, alreadyExists: true });
     }
 
-    const id = uuid();
+    const id = crypto.randomUUID();
     const filename = `${id}.mp3`;
     const outputPath = path.join(downloadsDir, filename);
 
@@ -504,7 +503,7 @@ app.post('/api/playlists', requireAuth, (req, res) => {
   const { name } = req.body;
   if (!name || !name.trim()) return res.status(400).json({ error: 'Playlist name is required' });
   try {
-    const id = uuid();
+    const id = crypto.randomUUID();
     db.createPlaylist({ id, user_id: req.user.id, name: name.trim() });
     res.json({ playlist: { id, user_id: req.user.id, name: name.trim(), song_count: 0 } });
   } catch (error) {
@@ -618,7 +617,7 @@ async function main() {
       throw new Error('ADMIN_PASSWORD must be at least 8 characters long.');
     }
     const adminPassword = fromEnv || crypto.randomBytes(12).toString('base64url');
-    const adminId = uuid();
+    const adminId = crypto.randomUUID();
     const password_hash = await bcrypt.hash(adminPassword, 10);
     db.createUser({ id: adminId, username: 'admin', email: null, password_hash });
     db._migrateToAdmin(adminId);
