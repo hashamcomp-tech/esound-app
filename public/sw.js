@@ -18,6 +18,7 @@ const IMAGE_CACHE = `esound-images-${VERSION}`;
 const SHELL_ASSETS = [
   '/',
   '/index.html',
+  '/queue.js',
   '/app.js',
   '/styles.css',
   '/manifest.json',

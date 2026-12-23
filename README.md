@@ -147,5 +147,5 @@ npm run scrape -- <youtube-url>
 ├── bin/esound           # Management CLI
 ├── setup-autostart.sh   # macOS launchd server setup
 ├── setup-tunnel.sh      # macOS launchd Cloudflare tunnel setup
-└── public/              # PWA frontend (index.html, app.js, styles.css, sw.js, manifest.json)
+└── public/              # PWA frontend (index.html, app.js, queue.js, styles.css, sw.js, manifest.json)
 ```

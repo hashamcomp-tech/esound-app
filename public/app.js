@@ -173,16 +173,14 @@ async function checkAuth() {
 
 // Application State
 const state = {
-    songs: [],
+    songs: [],             // The library as listed on screen
+    queue: new PlayQueue(), // What is playing and what comes next (queue.js)
     currentSong: null,
-    currentIndex: -1,
     isPlaying: false,
-    shuffleMode: false,
     currentSort: 'recent',
     currentView: 'library',
     searchQuery: '',
     searchSource: 'ytmusic',
-    shuffleQueue: [],
     volume: 0.8,
     audio: new Audio(),
     lastPosition: 0,       // Last known playback position, used to spot the end of a track
@@ -515,7 +513,7 @@ function setupEventListeners() {
     
     DOM.player.btnShuffle.addEventListener('click', toggleShuffle);
     DOM.player.btnMode.addEventListener('click', () => {
-        if (state.shuffleMode) {
+        if (state.queue.shuffled) {
             toggleShuffle();
         } else {
             showToast('Sequential mode active. Toggle shuffle with the shuffle button.', 'info');
@@ -528,7 +526,7 @@ function setupEventListeners() {
     DOM.fsPlayer.btnNext.addEventListener('click', playNext);
     DOM.fsPlayer.btnShuffle.addEventListener('click', toggleShuffle);
     DOM.fsPlayer.btnMode.addEventListener('click', () => {
-        if (state.shuffleMode) {
+        if (state.queue.shuffled) {
             toggleShuffle();
         } else {
             showToast('Sequential mode active. Toggle shuffle with the shuffle button.', 'info');
@@ -707,18 +705,23 @@ async function fetchLibrary() {
     DOM.library.loading.classList.remove('hidden');
     DOM.library.songList.innerHTML = '';
     
+    const query = state.searchQuery;
     try {
         let url = `/api/songs?sort=${state.currentSort}`;
-        if (state.searchQuery) url += `&q=${encodeURIComponent(state.searchQuery)}`;
+        if (query) url += `&q=${encodeURIComponent(query)}`;
         
         const res = await authFetch(url);
         if (!res || !res.ok) throw new Error('Failed to fetch library');
         const data = await res.json();
         
         state.songs = data.songs || [];
-        await idb.saveLibrary(state.songs);
+        // Search results are only for looking: they don't replace the offline copy
+        // of the library or change what plays next
+        if (!query) {
+            await idb.saveLibrary(state.songs);
+            state.queue.sync('library', state.songs);
+        }
         renderLibrary();
-        updateShuffleQueue();
         cacheSongsForOffline(state.songs);
 
     } catch (err) {
@@ -749,7 +752,7 @@ async function fetchLibrary() {
                 }
                 state.songs = cachedSongs;
                 renderLibrary();
-                updateShuffleQueue();
+                if (!query) state.queue.sync('library', state.songs);
                 showToast('Offline — showing cached library', 'info');
             } else {
                 renderEmptyState(DOM.library.songList, 'Error loading songs. Backend might be down.');
@@ -794,7 +797,7 @@ function renderLibrary() {
             item.classList.add('active');
             if (state.isPlaying) item.classList.add('is-playing');
         }
-        item.dataset.index = index;
+        item.dataset.songId = song.id;
         
         // Thumbnail handling
         let thumbHtml = `<div class="thumb-fallback">${icons.musicNote}</div>`;
@@ -835,7 +838,7 @@ function renderLibrary() {
         // Play song on click
         item.addEventListener('click', (e) => {
             if (e.target.closest('.song-menu-wrapper')) return;
-            playSong(index);
+            playFrom('library', state.songs, index);
         });
         
         // Three-dot menu toggle
@@ -1021,11 +1024,9 @@ function onTrackEnd() {
     // Unlike reaching the end, pausing keeps the iPhone audio session open
     state.audio.pause();
     seekTo(0);
-    if (state.songs.length === 0) {
-        setPaused();
-        return;
-    }
-    playNext();
+    const next = state.queue.next();
+    if (next) playSong(next);
+    else setPaused(); // A preview finished and nothing else was playing
 }
 
 function onPlaying() {
@@ -1135,7 +1136,7 @@ const MAX_PRELOAD_BYTES = 60 * 1024 * 1024;
 // needs neither the network nor the service worker.
 async function preloadNextTrack() {
     if (!state.currentSong || state.currentSong.isPreview) return;
-    const song = state.songs[getNextIndex()];
+    const song = state.queue.next();
     if (!song || !song.filename) return;
     if (state.nextTrack && state.nextTrack.filename === song.filename) return;
 
@@ -1163,11 +1164,17 @@ function clearNextTrack() {
     state.nextTrack = null;
 }
 
-function playSong(index) {
-    if (index < 0 || index >= state.songs.length) return;
-    
-    state.currentIndex = index;
-    state.currentSong = state.songs[index];
+// Plays a song from a list and queues the rest of that list. `source` is
+// 'library' or a playlist id.
+function playFrom(source, songs, index) {
+    if (index < 0 || index >= songs.length) return;
+    playSong(state.queue.start(source, songs, index));
+}
+
+// Plays a song that is already in the queue.
+function playSong(song) {
+    state.queue.moveTo(song);
+    state.currentSong = song;
     
     const { filename } = state.currentSong;
     if (!filename) {
@@ -1197,7 +1204,7 @@ function playSong(index) {
 function togglePlay() {
     if (!state.currentSong && state.songs.length > 0) {
         // If nothing playing, play first song
-        playSong(0);
+        playFrom('library', state.songs, 0);
         return;
     }
     
@@ -1211,58 +1218,32 @@ function togglePlay() {
     }
 }
 
-function getNextIndex() {
-    if (state.songs.length === 0) return -1;
-    if (!state.shuffleMode) return (state.currentIndex + 1) % state.songs.length;
-
-    let nextPos = state.shuffleQueue.indexOf(state.currentIndex) + 1;
-    if (nextPos === 0 || nextPos >= state.shuffleQueue.length) {
-        // Reached the end of the shuffle queue, or not in it: reshuffle. The
-        // new queue starts with the current song, if there is one.
-        updateShuffleQueue();
-        nextPos = state.currentIndex === -1 ? 0 : 1;
-    }
-    return state.shuffleQueue[nextPos] ?? state.shuffleQueue[0];
-}
-
 function playNext() {
-    playSong(getNextIndex());
+    const next = state.queue.next();
+    if (next) playSong(next);
+    else playFrom('library', state.songs, 0);
 }
 
 function playPrev() {
-    if (state.songs.length === 0) return;
+    const previous = state.queue.previous();
     
     // If we're more than 3 seconds in, just restart current song
-    if (state.audio.currentTime > 3) {
+    if (!previous || state.audio.currentTime > 3) {
         seekTo(0);
         return;
     }
     
-    let prevIndex;
-    if (state.shuffleMode) {
-        const currentPos = state.shuffleQueue.indexOf(state.currentIndex);
-        if (currentPos > 0) {
-            prevIndex = state.shuffleQueue[currentPos - 1];
-        } else {
-            prevIndex = state.shuffleQueue[state.shuffleQueue.length - 1];
-        }
-    } else {
-        prevIndex = state.currentIndex - 1;
-        if (prevIndex < 0) prevIndex = state.songs.length - 1;
-    }
-    
-    playSong(prevIndex);
+    playSong(previous);
 }
 
 function toggleShuffle() {
-    state.shuffleMode = !state.shuffleMode;
+    state.queue.setShuffle(!state.queue.shuffled);
     
-    if (state.shuffleMode) {
+    if (state.queue.shuffled) {
         DOM.player.btnShuffle.classList.add('active');
         DOM.player.btnMode.classList.remove('active');
         DOM.fsPlayer.btnShuffle.classList.add('active');
         DOM.fsPlayer.btnMode.classList.remove('active');
-        updateShuffleQueue();
         showToast('Shuffle enabled', 'info');
     } else {
         DOM.player.btnShuffle.classList.remove('active');
@@ -1271,34 +1252,6 @@ function toggleShuffle() {
         DOM.fsPlayer.btnMode.classList.add('active');
         showToast('Sequential play enabled', 'info');
     }
-}
-
-function updateShuffleQueue() {
-    if (state.songs.length === 0) {
-        state.shuffleQueue = [];
-        return;
-    }
-    
-    // Create array of indices
-    let indices = Array.from({length: state.songs.length}, (_, i) => i);
-    
-    // Remove current index if it exists
-    if (state.currentIndex !== -1) {
-        indices = indices.filter(i => i !== state.currentIndex);
-    }
-    
-    // Fisher-Yates shuffle
-    for (let i = indices.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [indices[i], indices[j]] = [indices[j], indices[i]];
-    }
-    
-    // Prepend current index if exists
-    if (state.currentIndex !== -1) {
-        indices.unshift(state.currentIndex);
-    }
-    
-    state.shuffleQueue = indices;
 }
 
 // --- Player UI Updates ---
@@ -1350,10 +1303,10 @@ function updateLibraryPlayingState() {
         el.classList.remove('active', 'is-playing');
     });
     
-    if (state.currentIndex === -1) return;
+    if (!state.currentSong) return;
     
     // Add to current
-    const currentEl = document.querySelector(`.song-item[data-index="${state.currentIndex}"]`);
+    const currentEl = document.querySelector(`#song-list .song-item[data-song-id="${CSS.escape(state.currentSong.id)}"]`);
     if (currentEl) {
         currentEl.classList.add('active');
         if (state.isPlaying) {
@@ -1583,7 +1536,7 @@ async function playPreview(url, item, forceRefresh = false) {
         };
 
         state.currentSong = tempSong;
-        state.currentIndex = -1; 
+        state.queue.detach();
         
         updateMediaSession();
         setAudioSource(data.streamUrl);
@@ -1688,9 +1641,7 @@ function addRecentDownload(song) {
 // Helper to play a newly downloaded song
 window.playSongById = function(id) {
     const index = state.songs.findIndex(s => s.id === id || s.id == id); // loose equal for safety
-    if (index !== -1) {
-        playSong(index);
-    }
+    playFrom('library', state.songs, index);
 };
 
 async function deleteSong(id) {
@@ -1699,12 +1650,12 @@ async function deleteSong(id) {
         if (!res || !res.ok) throw new Error('Delete failed');
         
         showToast('Song deleted', 'success');
+        state.queue.remove(id);
         
         // If playing the deleted song, stop it
         if (state.currentSong && (state.currentSong.id === id || state.currentSong.id == id)) {
             state.audio.pause();
             state.currentSong = null;
-            state.currentIndex = -1;
             setPaused();
             DOM.player.bar.classList.add('hidden-player');
             state.playerVisible = false;
@@ -1844,6 +1795,7 @@ async function openPlaylist(playlistId, playlistName) {
         if (!res || !res.ok) throw new Error('Failed');
         const data = await res.json();
         const songs = data.songs || [];
+        state.queue.sync(playlistId, songs);
         await idb.savePlaylistSongs(playlistId, songs);
         renderPlaylistSongs(songs, playlistId);
     } catch (err) {
@@ -1905,10 +1857,7 @@ function renderPlaylistSongs(songs, playlistId) {
 
         item.addEventListener('click', (e) => {
             if (e.target.closest('.song-menu-wrapper')) return;
-            // Play from playlist queue
-            state.songs = songs;
-            state.shuffleQueue = [];
-            playSong(index);
+            playFrom(playlistId, songs, index);
         });
 
         const menuBtn = item.querySelector('.song-menu-btn');
