@@ -11,3 +11,5 @@ cookies.txt
 esound.config.json
 .DS_Store
 test
+.tunnel-token
+.domain

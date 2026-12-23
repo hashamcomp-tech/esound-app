@@ -90,6 +90,21 @@ docker compose up -d --build
 
 It listens on port 3000. Put HTTPS in front of it before using it from outside your home, because phones only allow offline playback on secure addresses.
 
+### Use your own domain
+
+A Cloudflare tunnel gives eSound a permanent address on your domain for free. The address belongs to the tunnel, so it stays the same when eSound moves to another computer.
+
+1. Add the domain to a free [Cloudflare](https://dash.cloudflare.com/) account, then replace the nameservers at your registrar with the two Cloudflare gives you. Turn DNSSEC off at the registrar first. This can take up to 24 hours.
+2. In Cloudflare, open **Networking > Tunnels** and create a tunnel. Copy the token from the install command, but don't run the command.
+3. Start the tunnel, so Cloudflare shows it as Healthy:
+   - **Mac:** `./setup-domain.sh music.example.com`, and paste the token when asked.
+   - **Docker:** put `TUNNEL_TOKEN=<token>` in `.env`, then run `docker compose --profile domain up -d --build`.
+4. In the tunnel, add a **Published application** route from `music.example.com` to `http://localhost:3000`.
+
+Run the tunnel on one computer at a time. If two run it, Cloudflare splits visitors between them. Anyone with the token can run your tunnel, so keep it private.
+
+Cloudflare's [terms](https://www.cloudflare.com/service-specific-terms-application-services/) let it restrict free accounts that mostly serve audio or other large files.
+
 ### Moving your library
 
 ```bash
@@ -131,7 +146,8 @@ npm run scrape -- <youtube-url>
 ## macOS Autostart & Tunnel
 
 - `./setup-autostart.sh` — Registers a `launchd` agent (`com.esound.server`) to run the server in the background on login.
-- `./setup-tunnel.sh` — Registers a `launchd` agent (`com.esound.tunnel`) to expose `http://localhost:3000` via Cloudflare Quick Tunnel.
+- `./setup-tunnel.sh` — Registers a `launchd` agent (`com.esound.tunnel`) to expose `http://localhost:3000` via Cloudflare Quick Tunnel. The address changes when it restarts.
+- `./setup-domain.sh <address>` — Registers a `launchd` agent (`com.esound.domain`) for a permanent address. See [Use your own domain](#use-your-own-domain).
 
 ## Project Structure
 

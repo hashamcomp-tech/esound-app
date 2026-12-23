@@ -7,5 +7,18 @@ services:
     volumes:
       - esound-data:/data
 
+  # Your own domain, through a Cloudflare tunnel. Only starts if you ask for it:
+  # put TUNNEL_TOKEN=... in .env, then `docker compose --profile domain up -d`.
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    profiles: [domain]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN
+    # Share eSound's network, so http://localhost:3000 means eSound here too and
+    # the tunnel's settings at Cloudflare are the same wherever it runs.
+    network_mode: service:esound
+
 volumes:
   esound-data:
