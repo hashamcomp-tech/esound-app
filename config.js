@@ -19,6 +19,8 @@
 // esound.config.json uses the same settings in camelCase:
 //   { "ytdlpPath": "...", "cookiesBrowser": "...", "cookiesFile": "...",
 //     "playerClients": "..." }
+//
+// The Pro plan has its own settings, read by pro.js. README.md lists them.
 
 const fs = require('fs');
 const path = require('path');
@@ -41,6 +43,7 @@ const fileConfig = readConfigFile();
 
 function setting(envName, fileKey) {
   const value = process.env[envName] ?? fileConfig[fileKey];
+  if (typeof value === 'number') return String(value);
   return typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
 }
 
@@ -105,6 +108,7 @@ function describe() {
 }
 
 module.exports = {
+  setting,
   dataDir,
   ytdlpPath,
   cookiesBrowser,

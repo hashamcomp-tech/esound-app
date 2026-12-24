@@ -56,6 +56,32 @@ async function initialize() {
   // Auto-indexes backing a UNIQUE constraint can't be dropped, so ignore errors.
   try { db.exec('DROP INDEX IF EXISTS sqlite_autoindex_songs_2'); } catch (e) { /* ignore */ }
 
+  // Migration: when the user's Pro plan ends, in milliseconds since 1970
+  const userColumns = db.prepare('PRAGMA table_info(users)').all().map(c => c.name);
+  if (!userColumns.includes('pro_until')) {
+    db.exec('ALTER TABLE users ADD COLUMN pro_until INTEGER');
+  }
+
+  // Payments for the Pro plan. status is 'pending', 'paid' or 'failed', amount
+  // is in the currency's smallest unit (paisa), and times are in milliseconds.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS payments (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      mode TEXT NOT NULL,
+      reference TEXT NOT NULL,
+      amount INTEGER NOT NULL,
+      days INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      code TEXT,
+      message TEXT,
+      created_at INTEGER NOT NULL,
+      settled_at INTEGER,
+      UNIQUE (provider, reference)
+    )
+  `);
+
   // Playlists
   db.exec(`
     CREATE TABLE IF NOT EXISTS playlists (
@@ -221,6 +247,53 @@ function getSongCount(userId) {
   return one('SELECT COUNT(*) as count FROM songs').count;
 }
 
+// ─── Payment functions ────────────────────────────────────────────────────────
+
+function addPayment({ id, user_id, provider, mode, reference, amount, days, created_at }) {
+  run(
+    `INSERT INTO payments (id, user_id, provider, mode, reference, amount, days, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [id, user_id, provider, mode, reference, amount, days, created_at]
+  );
+}
+
+function getPaymentById(id, userId) {
+  return one('SELECT * FROM payments WHERE id = ? AND user_id = ?', [id, userId]);
+}
+
+function getPaymentByReference(provider, reference) {
+  return one('SELECT * FROM payments WHERE provider = ? AND reference = ?', [provider, reference]);
+}
+
+function getPendingPayments(createdBefore) {
+  return all("SELECT * FROM payments WHERE status = 'pending' AND created_at <= ? ORDER BY created_at", [createdBefore]);
+}
+
+function countPaymentsSince(userId, since) {
+  return one('SELECT COUNT(*) as count FROM payments WHERE user_id = ? AND created_at > ?', [userId, since]).count;
+}
+
+// Records how a payment ended, and adds its days of Pro if it was paid. The
+// same result can arrive more than once, but a payment only counts once.
+function settlePayment(id, { status, code, message }, now) {
+  return db.transaction(() => {
+    const payment = one('SELECT * FROM payments WHERE id = ?', [id]);
+    if (payment.status === 'paid') return payment;
+    run(
+      'UPDATE payments SET status = ?, code = ?, message = ?, settled_at = ? WHERE id = ?',
+      [status, code || null, message || null, status === 'pending' ? null : now, id]
+    );
+    if (status === 'paid') {
+      // Paying early adds to the time that is left
+      run(
+        'UPDATE users SET pro_until = MAX(COALESCE(pro_until, 0), ?) + ? WHERE id = ?',
+        [now, payment.days * 24 * 60 * 60 * 1000, payment.user_id]
+      );
+    }
+    return one('SELECT * FROM payments WHERE id = ?', [id]);
+  })();
+}
+
 function _migrateToAdmin(adminId) {
   run('UPDATE songs SET user_id = ? WHERE user_id IS NULL', [adminId]);
 }
@@ -240,6 +313,10 @@ function getPlaylists(userId) {
     GROUP BY p.id
     ORDER BY p.created_at DESC
   `, [userId]);
+}
+
+function getPlaylistCount(userId) {
+  return one('SELECT COUNT(*) as count FROM playlists WHERE user_id = ?', [userId]).count;
 }
 
 function getPlaylistById(id, userId) {
@@ -290,11 +367,19 @@ module.exports = {
   getSavingSongs,
   updateSong,
   getSongCount,
+  // payments
+  addPayment,
+  getPaymentById,
+  getPaymentByReference,
+  getPendingPayments,
+  countPaymentsSince,
+  settlePayment,
   // migration
   _migrateToAdmin,
   // playlists
   createPlaylist,
   getPlaylists,
+  getPlaylistCount,
   getPlaylistById,
   deletePlaylist,
   addSongToPlaylist,

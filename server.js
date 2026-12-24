@@ -16,6 +16,9 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 
 const db = require('./db');
+const { createPro, readProSettings } = require('./pro');
+
+const pro = createPro({ db, settings: readProSettings(config.setting) });
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -187,6 +190,19 @@ function requireAuth(req, res, next) {
   }
 }
 
+// Stops free accounts that have used up what they get. The code tells the page
+// to offer Pro.
+function requireRoomFor(kind) {
+  return (req, res, next) => {
+    const user = db.getUserById(req.user.id);
+    if (!user) return res.status(401).json({ error: 'Account not found' });
+    const limit = pro.limits(user)[kind];
+    const used = kind === 'songs' ? db.getSongCount(user.id) : db.getPlaylistCount(user.id);
+    if (limit === null || used < limit) return next();
+    res.status(402).json({ error: `Free accounts can have ${limit} ${kind}. Get Pro for more.`, code: 'pro_required' });
+  };
+}
+
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function formatDuration(ms) {
@@ -265,6 +281,45 @@ app.get('/api/auth/me', requireAuth, (req, res) => {
   res.json({ id: user.id, username: user.username, email: user.email });
 });
 
+// ─── Pro plan ─────────────────────────────────────────────────────────────────
+
+app.get('/api/pro', requireAuth, (req, res) => {
+  const user = db.getUserById(req.user.id);
+  if (!user) return res.status(404).json({ error: 'User not found' });
+  res.json(pro.describe(user));
+});
+
+app.post('/api/pro/checkout', requireAuth, (req, res) => {
+  const user = db.getUserById(req.user.id);
+  if (!user) return res.status(404).json({ error: 'User not found' });
+  try {
+    res.json(pro.startCheckout(user, req.body.method));
+  } catch (error) {
+    if (!error.status) console.error('Checkout error:', error);
+    res.status(error.status || 500).json({ error: error.status ? error.message : 'Could not start the payment' });
+  }
+});
+
+app.get('/api/payments/:id', requireAuth, (req, res) => {
+  const payment = db.getPaymentById(req.params.id, req.user.id);
+  if (!payment) return res.status(404).json({ error: 'Payment not found' });
+  const { id, status, message } = payment;
+  res.json({ id, status, message });
+});
+
+// The payment page sends the customer's browser here with the signed result.
+// There is no login header on this request, so only the signature counts.
+app.post('/api/payments/:method/return', express.urlencoded({ extended: false }), (req, res) => {
+  let payment = null;
+  try {
+    payment = pro.handleReturn(req.params.method, req.body);
+  } catch (error) {
+    console.error('Payment return error:', error);
+  }
+  if (!payment) console.warn(`Ignored a ${req.params.method} payment result that could not be verified`);
+  res.redirect(303, payment ? `/?payment=${payment.id}` : '/?payment=unknown');
+});
+
 // ─── Song Routes (all require auth) ──────────────────────────────────────────
 
 app.get('/api/songs', requireAuth, (req, res) => {
@@ -291,7 +346,7 @@ const saver = createSongSaver({
   })
 });
 
-app.post('/api/download', requireAuth, (req, res) => {
+app.post('/api/download', requireAuth, (req, res, next) => {
   const videoId = extractVideoId(req.body.url);
   if (!videoId) {
     return res.status(400).json({ error: 'Invalid YouTube URL' });
@@ -303,7 +358,14 @@ app.post('/api/download', requireAuth, (req, res) => {
       const song = existing.status === 'failed' ? saver.retry(existing) : existing;
       return res.json({ song, alreadyExists: true });
     }
-
+    next();
+  } catch (error) {
+    console.error('Download error:', error);
+    res.status(500).json({ error: error.message });
+  }
+}, requireRoomFor('songs'), (req, res) => {
+  const videoId = extractVideoId(req.body.url);
+  try {
     // Answers at once. The browser gets the audio through /audio/live, while
     // the server makes its own copy.
     const id = crypto.randomUUID();
@@ -515,7 +577,7 @@ app.get('/api/stream/:videoId', async (req, res) => {
   await relayAudio(videoId, req, res);
 });
 
-app.post('/api/upload', requireAuth, upload.single('audio'), (req, res) => {
+app.post('/api/upload', requireAuth, requireRoomFor('songs'), upload.single('audio'), (req, res) => {
   if (!req.file) {
     return res.status(400).json({ error: 'No audio file uploaded' });
   }
@@ -555,7 +617,7 @@ app.get('/api/playlists', requireAuth, (req, res) => {
   }
 });
 
-app.post('/api/playlists', requireAuth, (req, res) => {
+app.post('/api/playlists', requireAuth, requireRoomFor('playlists'), (req, res) => {
   const { name } = req.body;
   if (!name || !name.trim()) return res.status(400).json({ error: 'Playlist name is required' });
   try {
@@ -692,6 +754,13 @@ async function main() {
   // Finish songs that were still being saved when the server last stopped
   db.getSavingSongs().forEach(saver.start);
 
+  // Payments whose customer never came back from the payment page
+  if (pro.ready) {
+    const check = () => pro.checkPending().catch(error => console.error('Payment check failed:', error));
+    check();
+    setInterval(check, 10 * 60 * 1000).unref();
+  }
+
   const server = app.listen(PORT, () => {
     let lanIp = 'localhost';
     const interfaces = os.networkInterfaces();
@@ -708,6 +777,7 @@ async function main() {
     console.log(`Server running at http://localhost:${PORT} and http://${lanIp}:${PORT}`);
 
     console.log(config.describe());
+    console.log(pro.status());
     if (!config.ytdlpAvailable()) {
       console.warn(`\nWARNING: yt-dlp could not be run from ${config.ytdlpPath}. Set YTDLP_PATH to its location.\n`);
     }

@@ -138,6 +138,7 @@ function logout() {
     document.getElementById('login-password').value = '';
     DOM.forYou.groups.innerHTML = '';
     state.forYou.userId = null;
+    clearPro();
 }
 
 function showApp(user) {
@@ -148,6 +149,7 @@ function showApp(user) {
     document.getElementById('user-name').textContent = user.username;
     document.getElementById('user-avatar').textContent = user.username[0];
     refreshForYouIfStale();
+    loadPro();
 }
 
 async function checkAuth() {
@@ -207,7 +209,8 @@ const DOM = {
         library: document.getElementById('view-library'),
         foryou: document.getElementById('view-foryou'),
         search: document.getElementById('view-search'),
-        download: document.getElementById('view-download')
+        download: document.getElementById('view-download'),
+        pro: document.getElementById('view-pro')
     },
     nav: {
         btns: document.querySelectorAll('.nav-btn'),
@@ -2004,6 +2007,7 @@ async function downloadURL(url, details = {}) {
             await refreshLibrary();
             return true;
         } else {
+            if (offerPro(data)) return false;
             throw new Error(data.error || 'Download failed');
         }
     } catch (err) {
@@ -2370,8 +2374,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ name })
             });
+            const data = res && await res.json();
+            if (data && offerPro(data)) return;
             if (!res || !res.ok) throw new Error('Failed');
-            const data = await res.json();
             state.playlists.unshift(data.playlist);
             renderSidebarPlaylists();
             await addSongToPlaylistAndClose(data.playlist.id, data.playlist.name);
@@ -2390,8 +2395,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ name: name.trim() })
             });
+            const data = res && await res.json();
+            if (data && offerPro(data)) return;
             if (!res || !res.ok) throw new Error('Failed');
-            const data = await res.json();
             state.playlists.unshift(data.playlist);
             renderSidebarPlaylists();
             showToast(`Playlist "${name.trim()}" created`, 'success');
