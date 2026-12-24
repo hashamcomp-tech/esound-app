@@ -11,6 +11,7 @@
     <link rel="stylesheet" href="styles.css">
     <script src="queue.js" defer></script>
     <script src="app.js" defer></script>
+    <script src="pro.js" defer></script>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22currentColor%22 stroke-width=%222%22><path d=%22M9 18V5l12-2v13%22/><circle cx=%226%22 cy=%2218%22 r=%223%22/><circle cx=%2218%22 cy=%2216%22 r=%223%22/></svg>">
 
     <!-- PWA -->
@@ -97,6 +98,10 @@
                 <button class="nav-btn" data-view="download">
                     <svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' class="nav-icon"><path d='M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4'/><polyline points='7 10 12 15 17 10'/><line x1='12' y1='15' x2='12' y2='3'/></svg>
                     Download
+                </button>
+                <button class="nav-btn hidden" data-view="pro" id="nav-pro">
+                    <svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' class="nav-icon"><path d='M3 7l4.5 4L12 4l4.5 7L21 7l-2 12H5z'/></svg>
+                    Pro
                 </button>
             </nav>
             <!-- Playlists section in sidebar -->
@@ -220,6 +225,15 @@
                             <div class="empty-state small">No recent downloads this session.</div>
                         </div>
                     </div>
+                </div>
+            </div>
+
+            <div id="view-pro" class="view hidden-view">
+                <div class="view-header">
+                    <h1>eSound Pro</h1>
+                </div>
+                <div id="pro-content" class="pro-card">
+                    <!-- Populated by JS -->
                 </div>
             </div>
 

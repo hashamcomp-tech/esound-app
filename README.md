@@ -11,6 +11,7 @@ A self-hosted personal music player and YouTube audio scraper built with Node.js
 - **Offline PWA Support:** Service Worker (`public/sw.js`) and IndexedDB caching for offline library browsing, playlist playback, and cached audio files.
 - **Car Bluetooth & Mobile Lock Screen Controls:** Media Session API integration for track title/artist/artwork display, playback state syncing, and track skip controls (including iOS Safari lock screen compatibility).
 - **Multi-User Auth:** JWT-based user accounts with `bcryptjs` password hashing.
+- **Pro plan (optional):** Limits for free accounts and a paid plan, paid through JazzCash. Off until you set it up.
 - **CLI & Background Services (macOS):** Built-in `bin/esound` CLI plus `launchd` scripts for autostart and Cloudflare Tunnel access.
 
 ## Prerequisites
@@ -66,6 +67,31 @@ Example for a Linux server:
 ```bash
 YTDLP_PATH=/usr/bin/yt-dlp YTDLP_COOKIES_FILE=~/youtube-cookies.txt npm start
 ```
+
+## Pro plan
+
+eSound can limit free accounts and sell a Pro plan without limits, paid in Pakistani rupees through [JazzCash](https://www.jazzcash.com.pk/business/accept-payments/payment-gateway). Until all the required settings are there, Pro is hidden and nobody is limited. The server log says at startup what is missing.
+
+Set these the same way as the settings above, then restart. Keep the password and integrity salt private, and out of git (`esound.config.json` is ignored).
+
+| Variable | `esound.config.json` key | Required | Purpose |
+|---|---|---|---|
+| `PRO_PRICE_PKR` | `proPricePkr` | yes | Price in whole rupees |
+| `PRO_DAYS` | `proDays` | | Days of Pro per payment. Default 30 |
+| `FREE_SONG_LIMIT` | `freeSongLimit` | one of the two | Songs a free account can have |
+| `FREE_PLAYLIST_LIMIT` | `freePlaylistLimit` | one of the two | Playlists a free account can have |
+| `PRO_USERS` | `proUsers` | | Usernames that always have Pro, separated by commas |
+| `PUBLIC_URL` | `publicUrl` | yes | Address people open eSound at, such as `https://music.example.com` |
+| `JAZZCASH_MERCHANT_ID` | `jazzcashMerchantId` | yes | From JazzCash |
+| `JAZZCASH_PASSWORD` | `jazzcashPassword` | yes | From JazzCash |
+| `JAZZCASH_INTEGRITY_SALT` | `jazzcashIntegritySalt` | yes | From JazzCash, also called the hash key |
+| `JAZZCASH_MODE` | `jazzcashMode` | | `sandbox` (default) for test payments, `production` for real money |
+| `PRO_TESTERS` | `proTesters` | in sandbox | Usernames that see Pro while payments are tests. Nobody else does |
+
+1. Sign up at the [JazzCash sandbox](https://sandbox.jazzcash.com.pk/) for test details, list your own username in `PRO_TESTERS`, and pay with one of the sandbox's test accounts.
+2. For real payments, JazzCash has to approve you as a merchant with hosted checkout (page redirection). Then put in the live details and set `JAZZCASH_MODE=production`.
+
+Only list usernames that already exist in `PRO_USERS` and `PRO_TESTERS`, or someone else could sign up with one. Accounts over the limit keep everything they have, but can't add more. A payment lasts for its number of days and does not renew by itself. If a customer closes the page after paying, the server asks JazzCash for the result every 10 minutes for a day.
 
 ## Run it without your own computer
 
@@ -157,6 +183,8 @@ npm run scrape -- <youtube-url>
 ├── recommendations.js   # Picks songs for the For You page
 ├── stream-proxy.js      # Relays preview audio from YouTube
 ├── song-saver.js        # Makes the server's copy of saved songs in the background
+├── pro.js               # Pro plan: limits, payments and who has it
+├── payments/jazzcash.js # JazzCash checkout and result checks
 ├── scripts/library.js   # Moves or backs up a whole library
 ├── Dockerfile, fly.toml, compose.yaml  # Always-on hosting
 ├── db.js                # SQLite (better-sqlite3) schema and database helpers
@@ -164,5 +192,5 @@ npm run scrape -- <youtube-url>
 ├── bin/esound           # Management CLI
 ├── setup-autostart.sh   # macOS launchd server setup
 ├── setup-tunnel.sh      # macOS launchd Cloudflare tunnel setup
-└── public/              # PWA frontend (index.html, app.js, queue.js, styles.css, sw.js, manifest.json)
+└── public/              # PWA frontend (index.html, app.js, pro.js, queue.js, styles.css, sw.js, manifest.json)
 ```
