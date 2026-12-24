@@ -339,6 +339,9 @@ body {
   to { opacity: 1; }
 }
 
+/* A list that is only being updated in place doesn't fade in again */
+.song-list.no-fade .song-item { animation: none; }
+
 /* Row that owns an open menu must sit above the rows after it */
 .song-item { position: relative; }
 .song-item:has(.song-menu-dropdown.open) { z-index: 100; }

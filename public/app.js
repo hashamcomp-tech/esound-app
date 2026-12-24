@@ -312,9 +312,7 @@ function setupSyncListener() {
         navigator.serviceWorker.addEventListener('message', (event) => {
             const data = event.data || {};
             if (data.type === 'SYNC_START') {
-                document.querySelectorAll(`.offline-sync-indicator[data-filename="${data.filename}"]`).forEach(el => {
-                    el.innerHTML = `<div class="spinner" style="width: 12px; height: 12px; border-width: 2px;" title="Downloading for offline playback..."></div>`;
-                });
+                showSyncing(data.filename);
             } else if (data.type === 'SYNC_DONE') {
                 document.querySelectorAll(`.offline-sync-indicator[data-filename="${data.filename}"]`).forEach(el => {
                     el.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width:14px; height:14px; color:var(--success);" title="Available Offline"><polyline points="20 6 9 17 4 12"/></svg>`;
@@ -324,14 +322,24 @@ function setupSyncListener() {
     }
 }
 
+function showSyncing(filename) {
+    document.querySelectorAll(`.offline-sync-indicator[data-filename="${filename}"]`).forEach(el => {
+        el.innerHTML = `<div class="spinner" style="width: 12px; height: 12px; border-width: 2px;" title="Downloading for offline playback..."></div>`;
+    });
+}
+
 async function updateSyncIndicators() {
     if (!('caches' in window)) return;
     try {
-        const cache = await caches.open('esound-audio-v5');
+        const cache = await caches.open(AUDIO_CACHE);
         const elements = document.querySelectorAll('.offline-sync-indicator');
         for (const el of elements) {
             const filename = el.dataset.filename;
             if (!filename) continue;
+            if (browserSaves.has(filename)) {
+                showSyncing(filename);
+                continue;
+            }
             const has = await cache.match(`/audio/${filename}`);
             if (has) {
                 el.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width:14px; height:14px; color:var(--success);" title="Available Offline"><polyline points="20 6 9 17 4 12"/></svg>`;
@@ -711,28 +719,69 @@ function closeMobileSidebar() {
 
 // --- Data Fetching & Rendering ---
 
+// Gets the songs to list, in the chosen order and matching the search box
+async function loadSongs() {
+    let url = `/api/songs?sort=${state.currentSort}`;
+    if (state.searchQuery) url += `&q=${encodeURIComponent(state.searchQuery)}`;
+    const res = await authFetch(url);
+    if (!res || !res.ok) throw new Error('Failed to fetch library');
+    return (await res.json()).songs || [];
+}
+
+async function showSongs(songs, query) {
+    state.songs = songs;
+    // Search results are only for looking: they don't replace the offline copy
+    // of the library or change what plays next
+    if (!query) {
+        await idb.saveLibrary(songs);
+        state.queue.sync('library', songs);
+    }
+    await loadKeptSongs();
+    songs.filter(s => s.status === 'saving').forEach(saveInBrowser);
+    renderLibrary();
+    cacheSongsForOffline(songs);
+    watchSavingSongs();
+}
+
+// Updates the list without clearing it first, and only if something changed
+async function refreshLibrary() {
+    const { searchQuery, currentSort, songs: before } = state;
+    let songs;
+    try {
+        songs = await loadSongs();
+    } catch (err) {
+        console.warn('Could not refresh the library:', err);
+        return;
+    }
+    // The list on screen was replaced in the meantime, maybe by an older answer
+    if (state.searchQuery !== searchQuery || state.currentSort !== currentSort || state.songs !== before) return refreshLibrary();
+    if (JSON.stringify(songs) === JSON.stringify(before)) return;
+
+    const old = new Map(before.map(s => [s.id, s]));
+    for (const song of songs) {
+        if (song.status === 'failed' && old.get(song.id)?.status === 'saving') {
+            showToast(`Could not save ${song.title}`, 'error');
+        }
+        // A pasted link gets its real name while it may already be playing
+        if (state.currentSong?.id === song.id && state.currentSong.title !== song.title) {
+            Object.assign(state.currentSong, song);
+            updatePlayerUI();
+            updateMediaSession();
+        }
+    }
+    // Only the first showing fades in, or the whole list would blink
+    DOM.library.songList.classList.add('no-fade');
+    await showSongs(songs, searchQuery);
+}
+
 async function fetchLibrary() {
     DOM.library.loading.classList.remove('hidden');
     DOM.library.songList.innerHTML = '';
+    DOM.library.songList.classList.remove('no-fade');
     
     const query = state.searchQuery;
     try {
-        let url = `/api/songs?sort=${state.currentSort}`;
-        if (query) url += `&q=${encodeURIComponent(query)}`;
-        
-        const res = await authFetch(url);
-        if (!res || !res.ok) throw new Error('Failed to fetch library');
-        const data = await res.json();
-        
-        state.songs = data.songs || [];
-        // Search results are only for looking: they don't replace the offline copy
-        // of the library or change what plays next
-        if (!query) {
-            await idb.saveLibrary(state.songs);
-            state.queue.sync('library', state.songs);
-        }
-        renderLibrary();
-        cacheSongsForOffline(state.songs);
+        await showSongs(await loadSongs(), query);
 
     } catch (err) {
         console.error(err);
@@ -760,6 +809,7 @@ async function fetchLibrary() {
                         cachedSongs.sort((a, b) => (b.added_at || '').localeCompare(a.added_at || ''));
                         break;
                 }
+                await loadKeptSongs();
                 state.songs = cachedSongs;
                 renderLibrary();
                 if (!query) state.queue.sync('library', state.songs);
@@ -776,11 +826,152 @@ async function fetchLibrary() {
     }
 }
 
+// --- Saving songs ---
+
+// The server adds a song to the library at once and makes its own copy in the
+// background. Until that is done the audio comes from /audio/live, straight
+// from YouTube, and this page (not the service worker) keeps it for offline use.
+const AUDIO_CACHE = 'esound-audio-v5'; // Same as in sw.js
+const SAVE_ATTEMPTS = 3;
+const browserSaves = new Map(); // filename -> { abort } for songs being downloaded
+const browserSaveGaveUp = new Set(); // Filenames that failed; the server's copy is used instead
+const keptSongs = new Set();    // Filenames stored in this browser
+let lastBrowserSave = Promise.resolve();
+
+async function loadKeptSongs() {
+    if (!('caches' in window)) return;
+    try {
+        const cache = await caches.open(AUDIO_CACHE);
+        const keys = await cache.keys();
+        keptSongs.clear();
+        keys.forEach(req => keptSongs.add(new URL(req.url).pathname.replace('/audio/', '')));
+    } catch (e) {
+        console.warn('Could not read the audio cache', e);
+    }
+}
+
+// Where to play a song from. While its live copy is still on the way here, even
+// a song the server has finished keeps its live address: the copy about to be
+// stored under /audio/ is a different file from the server's.
+function audioUrl(song) {
+    const { filename, status } = song;
+    const live = browserSaves.has(filename) || (status && status !== 'ready' && !keptSongs.has(filename));
+    return live ? `/audio/live/${filename}` : `/audio/${filename}`;
+}
+
+// True if the song playing could stutter when another download is running
+function playbackNeedsNetwork(wanted) {
+    if (!state.isPlaying || state.currentBlobUrl) return false;
+    if (!state.trackLoaded || state.loading) return true;
+    const ahead = bufferedAhead();
+    return ahead < wanted && ahead < trackDuration() - state.audio.currentTime - 1;
+}
+
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// Downloads a newly saved song to this browser, one at a time
+function saveInBrowser(song) {
+    const { filename } = song;
+    if (!('caches' in window) || browserSaves.has(filename) || browserSaveGaveUp.has(filename) || keptSongs.has(filename)) return;
+    const save = { abort: null, cancelled: false };
+    browserSaves.set(filename, save);
+    lastBrowserSave = lastBrowserSave.then(() => runBrowserSave(filename, save));
+}
+
+function cancelBrowserSave(filename) {
+    const save = browserSaves.get(filename);
+    if (!save) return;
+    save.cancelled = true;
+    if (save.abort) save.abort.abort();
+}
+
+async function runBrowserSave(filename, save) {
+    let failures = 0;
+    let kept = false;
+    while (!save.cancelled && !kept && failures < SAVE_ATTEMPTS) {
+        if (playbackNeedsNetwork(20)) {
+            await wait(1000);
+            continue;
+        }
+        save.abort = new AbortController();
+        let gaveWay = false;
+        // Stops as soon as the song playing starts to run short
+        const watch = setInterval(() => {
+            if (!playbackNeedsNetwork(5)) return;
+            gaveWay = true;
+            save.abort.abort();
+        }, 500);
+        try {
+            await downloadLiveSong(filename, save);
+            kept = !save.cancelled;
+        } catch (err) {
+            if (gaveWay || save.cancelled) continue;
+            failures += 1;
+            console.warn(`Could not download ${filename}:`, err);
+            if (failures < SAVE_ATTEMPTS) await wait(3000 * failures);
+        } finally {
+            clearInterval(watch);
+        }
+    }
+
+    browserSaves.delete(filename);
+    if (kept) keptSongs.add(filename);
+    else browserSaveGaveUp.add(filename);
+    document.querySelectorAll(`.offline-sync-indicator[data-filename="${filename}"]`).forEach(el => { el.innerHTML = ''; });
+    updateSyncIndicators();
+    // The service worker left this song to us, so hand it over
+    if (!kept && !save.cancelled) cacheSongsForOffline(state.songs);
+}
+
+async function downloadLiveSong(filename, save) {
+    const res = await fetch(`/audio/live/${filename}`, { signal: save.abort.signal });
+    if (res.status !== 200) throw new Error(`Server returned ${res.status}`);
+    const audio = await res.blob();
+    const expected = Number(res.headers.get('content-length'));
+    if (!audio.size || (expected && audio.size < expected)) throw new Error('Incomplete download');
+    if (save.cancelled) return;
+    const cache = await caches.open(AUDIO_CACHE);
+    // Never swap a stored song for a different file: it may be playing
+    if (await cache.match(`/audio/${filename}`)) return;
+    await cache.put(`/audio/${filename}`, new Response(audio, {
+        headers: {
+            'Content-Type': res.headers.get('Content-Type') || 'audio/mp4',
+            'Content-Length': audio.size
+        }
+    }));
+}
+
+// Checks back until the server has its own copy of every song on screen
+let savingTimer = null;
+function watchSavingSongs() {
+    if (savingTimer || !state.songs.some(s => s.status === 'saving')) return;
+    savingTimer = setTimeout(async () => {
+        if (auth.token) await refreshLibrary();
+        savingTimer = null;
+        if (auth.token) watchSavingSongs();
+    }, 3000);
+}
+
+async function retrySave(song) {
+    browserSaveGaveUp.delete(song.filename);
+    try {
+        const res = await authFetch(`/api/songs/${song.id}/retry`, { method: 'POST' });
+        if (!res || !res.ok) throw new Error('Retry failed');
+        await refreshLibrary();
+    } catch (err) {
+        console.error(err);
+        showToast('Could not retry. Check your connection.', 'error');
+    }
+}
+
 // Ask the service worker to download & cache song audio/artwork in the
 // background so the library keeps working with no network at all.
 function cacheSongsForOffline(songs) {
     if (!('serviceWorker' in navigator) || !navigator.serviceWorker.controller) return;
-    if (!songs || songs.length === 0) return;
+    if (!songs) return;
+    // Songs still being saved are downloaded by saveInBrowser
+    songs = songs.filter(s => (!s.status || s.status === 'ready') && !browserSaves.has(s.filename));
+    if (songs.length === 0) return;
     navigator.serviceWorker.controller.postMessage({
         type: 'CACHE_SONGS',
         playing: state.isPlaying,
@@ -823,12 +1014,13 @@ function renderLibrary() {
             ${thumbHtml}
             <div class="song-info-container">
                 <div class="title">${escapeHtml(song.title || 'Unknown Title')}</div>
-                <div class="artist">${escapeHtml(song.artist || 'Unknown Artist')}</div>
+                <div class="artist">${song.status === 'failed' ? 'Not saved' : escapeHtml(song.artist || 'Unknown Artist')}</div>
             </div>
+            ${song.status === 'failed' ? '<button class="primary-btn small retry-save-btn">Retry</button>' : ''}
             <div class="playing-eq">
                 <div class="eq-bar"></div><div class="eq-bar"></div><div class="eq-bar"></div>
             </div>
-            <div class="duration">${formatTime(song.duration || 0)}</div>
+            ${song.status === 'failed' ? '' : `<div class="duration">${formatTime(song.duration || 0)}</div>`}
             <div class="song-menu-wrapper">
                 <button class="song-menu-btn" title="More options">
                     <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>
@@ -848,8 +1040,12 @@ function renderLibrary() {
         
         // Play song on click
         item.addEventListener('click', (e) => {
-            if (e.target.closest('.song-menu-wrapper')) return;
+            if (e.target.closest('.song-menu-wrapper, .retry-save-btn')) return;
             playFrom('library', state.songs, index);
+        });
+        item.querySelector('.retry-save-btn')?.addEventListener('click', (e) => {
+            e.currentTarget.disabled = true;
+            retrySave(song);
         });
         
         // Three-dot menu toggle
@@ -1025,7 +1221,8 @@ function seekTo(position) {
 // silence for the second half, so trust the length YouTube gave us.
 function trackDuration() {
     const { duration } = state.audio;
-    const known = state.currentSong && state.currentSong.isPreview ? state.currentSong.duration : 0;
+    const song = state.currentSong;
+    const known = song && (song.isPreview || song.youtube_id) ? song.duration : 0;
     return known > 0 && duration > known * 1.5 ? known : duration;
 }
 
@@ -1233,7 +1430,7 @@ async function preloadNextTrack() {
     const track = { id: song.id, src: null, blobUrl: null, abort };
     state.nextTrack = track;
     try {
-        const src = song.isPreview ? await lookUpStream(song) : `/audio/${song.filename}`;
+        const src = song.isPreview ? await lookUpStream(song) : audioUrl(song);
         if (state.nextTrack !== track) return; // The user picked something else
         track.src = src;
         const res = await fetch(src, { signal: abort.signal });
@@ -1426,7 +1623,7 @@ function playSong(song) {
             showToast('Audio file not found', 'error');
             return;
         }
-        setAudioSource(`/audio/${song.filename}`);
+        setAudioSource(audioUrl(song));
     }
 
     state.audio.play().catch(onPlayRejected);
@@ -1645,12 +1842,17 @@ function createTrackCard(item, play) {
     card.querySelector('.dl-btn').addEventListener('click', (e) => {
         const btn = e.currentTarget;
         btn.disabled = true;
-        btn.textContent = 'Downloading...';
+        btn.textContent = 'Saving...';
         btn.dataset.saving = 'true';
-        downloadURL(btn.dataset.url).then(success => {
+        downloadURL(btn.dataset.url, {
+            title: item.title,
+            artist: item.channel,
+            duration: item.durationSeconds,
+            thumbnail: item.thumbnail
+        }).then(success => {
             delete btn.dataset.saving;
             if (success) {
-                btn.textContent = 'Downloaded';
+                btn.textContent = 'Saved';
                 btn.style.background = 'var(--success)';
             } else {
                 btn.disabled = false;
@@ -1765,7 +1967,7 @@ async function performDownload() {
     if (!url) return;
     
     DOM.download.btn.disabled = true;
-    DOM.download.btn.textContent = 'Downloading...';
+    DOM.download.btn.textContent = 'Saving...';
     DOM.download.status.className = 'status-message hidden';
     
     const success = await downloadURL(url);
@@ -1778,12 +1980,14 @@ async function performDownload() {
     }
 }
 
-async function downloadURL(url) {
+// Saves a YouTube song to the library. `details` is what the page already knows
+// about it, so that it can be listed at once.
+async function downloadURL(url, details = {}) {
     try {
         const res = await authFetch('/api/download', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ url })
+            body: JSON.stringify({ ...details, url })
         });
         if (!res) return false;
         
@@ -1793,11 +1997,11 @@ async function downloadURL(url) {
             if (data.alreadyExists) {
                 showToast('Song already exists in library', 'info');
             } else {
-                showToast('Downloaded successfully!', 'success');
+                showToast('Saved to your library', 'success');
                 addRecentDownload(data.song);
-                // Refresh library silently
-                fetchLibrary();
             }
+            browserSaveGaveUp.delete(data.song.filename);
+            await refreshLibrary();
             return true;
         } else {
             throw new Error(data.error || 'Download failed');
@@ -1829,7 +2033,7 @@ function addRecentDownload(song) {
         ${thumbHtml}
         <div class="song-info-container">
             <div class="title">${escapeHtml(song.title || 'Unknown')}</div>
-            <div class="artist">Downloaded just now</div>
+            <div class="artist">Saved just now</div>
         </div>
         <button class="primary-btn small" onclick="switchView('library'); playSongById('${song.id}')">Play</button>
     `;
@@ -1849,6 +2053,8 @@ async function deleteSong(id) {
         if (!res || !res.ok) throw new Error('Delete failed');
         
         showToast('Song deleted', 'success');
+        const deleted = state.songs.find(s => s.id === id);
+        if (deleted) cancelBrowserSave(deleted.filename);
         state.queue.remove(id);
         
         // If playing the deleted song, stop it

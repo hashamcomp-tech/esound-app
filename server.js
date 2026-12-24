@@ -7,6 +7,7 @@ const config = require('./config');
 const { youtubedl } = config;
 const { proxyAudio } = require('./stream-proxy');
 const { createRecommender } = require('./recommendations');
+const { createSongSaver, cleanDetails, PLACEHOLDER_TITLE } = require('./song-saver');
 const YouTube = require('youtube-sr').default;
 const YTMusic = require('ytmusic-api');
 const ytmusic = new YTMusic();
@@ -117,6 +118,15 @@ if (!fs.existsSync(downloadsDir)) {
 // Middleware
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
+// A song the server has no copy of yet, straight from YouTube. It has its own
+// address because the two files differ: a player that is part-way through one
+// must not be handed pieces of the other.
+app.get('/audio/live/:filename', async (req, res) => {
+  const song = db.getSongByFilename(req.params.filename);
+  if (!song || !song.youtube_id) return res.status(404).json({ error: 'Song not found' });
+  await relayAudio(song.youtube_id, req, res);
+});
+
 // "private" stops shared caches, such as Cloudflare's, from keeping the songs.
 app.use('/audio', express.static(downloadsDir, {
   setHeaders: res => res.setHeader('Cache-Control', 'private, max-age=0')
@@ -269,63 +279,57 @@ app.get('/api/songs', requireAuth, (req, res) => {
   }
 });
 
-app.post('/api/download', requireAuth, async (req, res) => {
+const saver = createSongSaver({
+  db,
+  downloadsDir,
+  getDetails: async videoId => (await resolveStream(videoId)).info,
+  download: (videoId, output) => youtubedl(watchUrl(videoId), {
+    extractAudio: true,
+    audioFormat: 'mp3',
+    output,
+    ...config.ytdlpBaseOptions()
+  })
+});
+
+app.post('/api/download', requireAuth, (req, res) => {
   const videoId = extractVideoId(req.body.url);
   if (!videoId) {
     return res.status(400).json({ error: 'Invalid YouTube URL' });
   }
-  const url = watchUrl(videoId);
 
   try {
-    // Get metadata
-    const metadata = await youtubedl(url, {
-      dumpSingleJson: true,
-      ...config.ytdlpBaseOptions()
-    });
-
-    const youtube_id = metadata.id;
-
-    // Check if this user already has this song
-    const existingSong = db.getSongByYoutubeId(youtube_id, req.user.id);
-    if (existingSong) {
-      return res.json({ song: existingSong, alreadyExists: true });
+    const existing = db.getSongByYoutubeId(videoId, req.user.id);
+    if (existing) {
+      const song = existing.status === 'failed' ? saver.retry(existing) : existing;
+      return res.json({ song, alreadyExists: true });
     }
 
+    // Answers at once. The browser gets the audio through /audio/live, while
+    // the server makes its own copy.
     const id = crypto.randomUUID();
-    const filename = `${id}.mp3`;
-    const outputPath = path.join(downloadsDir, filename);
-
-    // Download audio
-    await youtubedl(url, {
-      extractAudio: true,
-      audioFormat: 'mp3',
-      output: outputPath,
-      ...config.ytdlpBaseOptions()
-    });
-
-    const stats = fs.statSync(outputPath);
-
-    const newSong = {
+    const details = cleanDetails(req.body);
+    db.addSong({
+      ...details,
       id,
       user_id: req.user.id,
-      title: metadata.title,
-      artist: metadata.uploader,
-      duration: metadata.duration,
-      filename,
-      thumbnail: metadata.thumbnail,
-      youtube_id,
-      filesize: stats.size
-    };
-
-    db.addSong(newSong);
-
-    const savedSong = db.getSongById(id, req.user.id);
-    res.json({ song: savedSong || newSong });
-
+      title: details.title || PLACEHOLDER_TITLE,
+      filename: `${id}.mp3`,
+      youtube_id: videoId,
+      status: 'saving'
+    });
+    const song = db.getSongById(id, req.user.id);
+    saver.start(song);
+    res.json({ song });
   } catch (error) {
     console.error('Download error:', error);
     res.status(500).json({ error: error.message });
   }
+});
+
+app.post('/api/songs/:id/retry', requireAuth, (req, res) => {
+  const song = db.getSongById(req.params.id, req.user.id);
+  if (!song) return res.status(404).json({ error: 'Song not found' });
+  res.json({ song: song.status === 'failed' ? saver.retry(song) : song });
 });
 
 app.delete('/api/songs/:id', requireAuth, (req, res) => {
@@ -424,13 +428,22 @@ app.get('/api/up-next', requireAuth, async (req, res) => {
   }
 });
 
-// Looks up where YouTube serves a video's audio, reusing recent answers.
+// Looks up where YouTube serves a video's audio, reusing recent answers and
+// sharing a lookup that is already under way.
+const lookups = new Map(); // videoId -> promise of info
+
 async function resolveStream(videoId, forceRefresh = false) {
   if (!forceRefresh) {
     const cached = getCachedStreamInfo(videoId);
     if (cached) return { info: cached, cached: true };
   }
+  if (!lookups.has(videoId)) {
+    lookups.set(videoId, lookUpStream(videoId).finally(() => lookups.delete(videoId)));
+  }
+  return { info: await lookups.get(videoId), cached: false };
+}
 
+async function lookUpStream(videoId) {
   const raw = await youtubedl(watchUrl(videoId), {
     dumpSingleJson: true,
     // Phones play AAC (m4a) more reliably than YouTube's usual Opus in WebM
@@ -450,7 +463,7 @@ async function resolveStream(videoId, forceRefresh = false) {
     thumbnail: raw.thumbnail
   };
   setCachedStreamInfo(videoId, info);
-  return { info, cached: false };
+  return info;
 }
 
 app.get('/api/stream-url', requireAuth, async (req, res) => {
@@ -468,17 +481,8 @@ app.get('/api/stream-url', requireAuth, async (req, res) => {
   }
 });
 
-// Relays a preview's audio. YouTube ties its audio links to the address that
-// asked for them, so a phone can't use a link looked up by a remote server.
-app.get('/api/stream/:videoId', async (req, res) => {
-  const { videoId } = req.params;
-  try {
-    const ticket = jwt.verify(String(req.query.ticket || ''), STREAM_TICKET_SECRET);
-    if (ticket.videoId !== videoId) throw new Error('Ticket is for another video');
-  } catch {
-    return res.status(401).json({ error: 'Invalid or expired stream ticket' });
-  }
-
+// Sends a video's audio from YouTube to the client.
+async function relayAudio(videoId, req, res) {
   try {
     const { info, cached } = await resolveStream(videoId);
     const sent = await proxyAudio(info, req, res);
@@ -495,6 +499,20 @@ app.get('/api/stream/:videoId', async (req, res) => {
     if (res.headersSent) res.destroy();
     else res.status(502).json({ error: 'Could not stream this audio' });
   }
+}
+
+// Relays a preview's audio. YouTube ties its audio links to the address that
+// asked for them, so a phone can't use a link looked up by a remote server.
+app.get('/api/stream/:videoId', async (req, res) => {
+  const { videoId } = req.params;
+  try {
+    const ticket = jwt.verify(String(req.query.ticket || ''), STREAM_TICKET_SECRET);
+    if (ticket.videoId !== videoId) throw new Error('Ticket is for another video');
+  } catch {
+    return res.status(401).json({ error: 'Invalid or expired stream ticket' });
+  }
+
+  await relayAudio(videoId, req, res);
 });
 
 app.post('/api/upload', requireAuth, upload.single('audio'), (req, res) => {
@@ -670,6 +688,9 @@ async function main() {
     }
     console.log('========================================');
   }
+
+  // Finish songs that were still being saved when the server last stopped
+  db.getSavingSongs().forEach(saver.start);
 
   const server = app.listen(PORT, () => {
     let lanIp = 'localhost';
