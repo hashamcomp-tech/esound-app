@@ -47,7 +47,7 @@ async function initialize() {
   }
 
   // Migration: whether the server has its own copy yet: 'saving', 'ready' or
-  // 'failed'. Songs from before this column all have one.
+  // 'failed', or 'browser' if only the user's browser keeps the song. Songs from before this column all have one.
   if (!songColumns.includes('status')) {
     db.exec("ALTER TABLE songs ADD COLUMN status TEXT NOT NULL DEFAULT 'ready'");
   }
@@ -229,8 +229,18 @@ function getSongByFilename(filename) {
   return one('SELECT * FROM songs WHERE filename = ?', [filename]);
 }
 
-function getSavingSongs() {
-  return all("SELECT * FROM songs WHERE status = 'saving'");
+// Songs whose saving was cut short. For browser-only songs that means the title
+// is still the given placeholder.
+function getUnfinishedSongs(placeholder) {
+  return all("SELECT * FROM songs WHERE status = 'saving' OR (status = 'browser' AND title = ?) ORDER BY added_at DESC", [placeholder]);
+}
+
+function getBrowserSongs(userId) {
+  return all("SELECT * FROM songs WHERE status = 'browser' AND user_id = ? ORDER BY added_at DESC", [userId]);
+}
+
+function getUsersWithBrowserSongs() {
+  return all("SELECT * FROM users WHERE id IN (SELECT user_id FROM songs WHERE status = 'browser')");
 }
 
 function updateSong(id, fields) {
@@ -315,10 +325,6 @@ function getPlaylists(userId) {
   `, [userId]);
 }
 
-function getPlaylistCount(userId) {
-  return one('SELECT COUNT(*) as count FROM playlists WHERE user_id = ?', [userId]).count;
-}
-
 function getPlaylistById(id, userId) {
   return one('SELECT * FROM playlists WHERE id = ? AND user_id = ?', [id, userId]);
 }
@@ -364,7 +370,9 @@ module.exports = {
   deleteSong,
   getSongByYoutubeId,
   getSongByFilename,
-  getSavingSongs,
+  getUnfinishedSongs,
+  getBrowserSongs,
+  getUsersWithBrowserSongs,
   updateSong,
   getSongCount,
   // payments
@@ -379,7 +387,6 @@ module.exports = {
   // playlists
   createPlaylist,
   getPlaylists,
-  getPlaylistCount,
   getPlaylistById,
   deletePlaylist,
   addSongToPlaylist,

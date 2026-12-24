@@ -11,7 +11,7 @@ A self-hosted personal music player and YouTube audio scraper built with Node.js
 - **Offline PWA Support:** Service Worker (`public/sw.js`) and IndexedDB caching for offline library browsing, playlist playback, and cached audio files.
 - **Car Bluetooth & Mobile Lock Screen Controls:** Media Session API integration for track title/artist/artwork display, playback state syncing, and track skip controls (including iOS Safari lock screen compatibility).
 - **Multi-User Auth:** JWT-based user accounts with `bcryptjs` password hashing.
-- **Pro plan (optional):** Limits for free accounts and a paid plan, paid through JazzCash. Off until you set it up.
+- **Pro plan (optional):** Free accounts keep songs in their browser only, and a paid plan, paid through JazzCash, keeps them on the server too. Off until you set it up.
 - **CLI & Background Services (macOS):** Built-in `bin/esound` CLI plus `launchd` scripts for autostart and Cloudflare Tunnel access.
 
 ## Prerequisites
@@ -70,16 +70,16 @@ YTDLP_PATH=/usr/bin/yt-dlp YTDLP_COOKIES_FILE=~/youtube-cookies.txt npm start
 
 ## Pro plan
 
-eSound can limit free accounts and sell a Pro plan without limits, paid in Pakistani rupees through [JazzCash](https://www.jazzcash.com.pk/business/accept-payments/payment-gateway). Until all the required settings are there, Pro is hidden and nobody is limited. The server log says at startup what is missing.
+eSound can sell a Pro plan, paid in Pakistani rupees through [JazzCash](https://www.jazzcash.com.pk/business/accept-payments/payment-gateway). Songs saved by a Pro account are kept on the server. Songs saved by a free account are only downloaded in the browser: the server passes the audio on from YouTube, and keeps the song's title but no file.
+
+Until all the required settings are there, Pro is hidden and the server keeps everyone's songs. The server log says at startup what is missing.
 
 Set these the same way as the settings above, then restart. Keep the password and integrity salt private, and out of git (`esound.config.json` is ignored).
 
 | Variable | `esound.config.json` key | Required | Purpose |
 |---|---|---|---|
-| `PRO_PRICE_PKR` | `proPricePkr` | yes | Price in whole rupees |
+| `PRO_PRICE_PKR` | `proPricePkr` | | Price in whole rupees. Default 200 |
 | `PRO_DAYS` | `proDays` | | Days of Pro per payment. Default 30 |
-| `FREE_SONG_LIMIT` | `freeSongLimit` | one of the two | Songs a free account can have |
-| `FREE_PLAYLIST_LIMIT` | `freePlaylistLimit` | one of the two | Playlists a free account can have |
 | `PRO_USERS` | `proUsers` | | Usernames that always have Pro, separated by commas |
 | `PUBLIC_URL` | `publicUrl` | yes | Address people open eSound at, such as `https://music.example.com` |
 | `JAZZCASH_MERCHANT_ID` | `jazzcashMerchantId` | yes | From JazzCash |
@@ -91,7 +91,7 @@ Set these the same way as the settings above, then restart. Keep the password an
 1. Sign up at the [JazzCash sandbox](https://sandbox.jazzcash.com.pk/) for test details, list your own username in `PRO_TESTERS`, and pay with one of the sandbox's test accounts.
 2. For real payments, JazzCash has to approve you as a merchant with hosted checkout (page redirection). Then put in the live details and set `JAZZCASH_MODE=production`.
 
-Only list usernames that already exist in `PRO_USERS` and `PRO_TESTERS`, or someone else could sign up with one. Accounts over the limit keep everything they have, but can't add more. A payment lasts for its number of days and does not renew by itself. If a customer closes the page after paying, the server asks JazzCash for the result every 10 minutes for a day.
+Only list usernames that already exist in `PRO_USERS` and `PRO_TESTERS`, or someone else could sign up with one. Songs already on the server stay there when Pro goes on sale or someone's Pro ends. When someone gets Pro, the server also copies the songs they only had in their browser. A payment lasts for its number of days and does not renew by itself. If a customer closes the page after paying, the server asks JazzCash for the result every 10 minutes for a day.
 
 ## Run it without your own computer
 
@@ -183,7 +183,7 @@ npm run scrape -- <youtube-url>
 ├── recommendations.js   # Picks songs for the For You page
 ├── stream-proxy.js      # Relays preview audio from YouTube
 ├── song-saver.js        # Makes the server's copy of saved songs in the background
-├── pro.js               # Pro plan: limits, payments and who has it
+├── pro.js               # Pro plan: who has it, and payments
 ├── payments/jazzcash.js # JazzCash checkout and result checks
 ├── scripts/library.js   # Moves or backs up a whole library
 ├── Dockerfile, fly.toml, compose.yaml  # Always-on hosting

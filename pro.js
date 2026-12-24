@@ -1,4 +1,7 @@
-// The Pro plan: who has it, what free accounts are limited to, and paying for it.
+// The Pro plan: who has it and paying for it.
+//
+// Songs saved by a free account are only kept in the browser. For a Pro account
+// the server keeps a copy too.
 //
 // Pro stays completely hidden until it is set up (see "Pro plan" in README.md).
 // With test payments (JazzCash's sandbox) only the accounts listed as testers
@@ -10,12 +13,13 @@ const { createJazzCash } = require('./payments/jazzcash');
 const DAY_MS = 24 * 60 * 60 * 1000;
 const CHECK_AFTER_MS = 10 * 60 * 1000; // JazzCash asks to wait this long before asking
 const GIVE_UP_AFTER_MS = DAY_MS;
+const DEFAULT_PRICE_PKR = 200;
 const MAX_CHECKOUTS_PER_HOUR = 10;
 
-function wholeNumber(name, value, { min = 1 } = {}) {
-  if (value === null) return null;
+function wholeNumber(name, value, fallback) {
+  if (value === null) return fallback;
   const number = Number(value);
-  if (!Number.isInteger(number) || number < min) throw new Error(`${name} must be a whole number of at least ${min}, not "${value}"`);
+  if (!Number.isInteger(number) || number < 1) throw new Error(`${name} must be a whole number of at least 1, not "${value}"`);
   return number;
 }
 
@@ -26,10 +30,8 @@ function readProSettings(setting) {
   const mode = setting('JAZZCASH_MODE', 'jazzcashMode') || 'sandbox';
   if (!['sandbox', 'production'].includes(mode)) throw new Error(`JAZZCASH_MODE must be sandbox or production, not "${mode}"`);
   return {
-    price: wholeNumber('PRO_PRICE_PKR', setting('PRO_PRICE_PKR', 'proPricePkr')),
-    days: wholeNumber('PRO_DAYS', setting('PRO_DAYS', 'proDays')) || 30,
-    freeSongLimit: wholeNumber('FREE_SONG_LIMIT', setting('FREE_SONG_LIMIT', 'freeSongLimit'), { min: 0 }),
-    freePlaylistLimit: wholeNumber('FREE_PLAYLIST_LIMIT', setting('FREE_PLAYLIST_LIMIT', 'freePlaylistLimit'), { min: 0 }),
+    price: wholeNumber('PRO_PRICE_PKR', setting('PRO_PRICE_PKR', 'proPricePkr'), DEFAULT_PRICE_PKR),
+    days: wholeNumber('PRO_DAYS', setting('PRO_DAYS', 'proDays'), 30),
     alwaysPro: names(setting('PRO_USERS', 'proUsers')),
     testers: names(setting('PRO_TESTERS', 'proTesters')),
     publicUrl: (setting('PUBLIC_URL', 'publicUrl') || '').replace(/\/+$/, ''),
@@ -43,8 +45,6 @@ function readProSettings(setting) {
 // What is still missing before Pro can be sold
 function missingSettings(settings) {
   const missing = [];
-  if (!settings.price) missing.push('PRO_PRICE_PKR');
-  if (settings.freeSongLimit === null && settings.freePlaylistLimit === null) missing.push('FREE_SONG_LIMIT or FREE_PLAYLIST_LIMIT');
   if (!settings.publicUrl) missing.push('PUBLIC_URL');
   if (!settings.merchantId) missing.push('JAZZCASH_MERCHANT_ID');
   if (!settings.password) missing.push('JAZZCASH_PASSWORD');
@@ -52,7 +52,8 @@ function missingSettings(settings) {
   return missing;
 }
 
-function createPro({ db, settings, fetch, now = Date.now }) {
+// onPaid(userId) is called whenever a payment starts or extends Pro.
+function createPro({ db, settings, fetch, now = Date.now, onPaid = () => {} }) {
   const missing = missingSettings(settings);
   const ready = missing.length === 0;
   // Payment methods by id. Another one needs the same functions as jazzcash.js.
@@ -65,11 +66,14 @@ function createPro({ db, settings, fetch, now = Date.now }) {
   const onSaleTo = user => ready && (settings.mode === 'production' || settings.testers.has(user.username));
   const isPro = user => settings.alwaysPro.has(user.username) || (user.pro_until || 0) > now();
 
-  // The limits this account has now, where null means none. Nobody is limited
+  // Whether the server should store this account's songs. Nobody misses out
   // unless they could also buy Pro.
-  function limits(user) {
-    if (!onSaleTo(user) || isPro(user)) return { songs: null, playlists: null };
-    return { songs: settings.freeSongLimit, playlists: settings.freePlaylistLimit };
+  const keepsCopies = user => isPro(user) || !onSaleTo(user);
+
+  function settle(payment, result) {
+    const settled = db.settlePayment(payment.id, result, now());
+    if (settled.status === 'paid' && payment.status !== 'paid') onPaid(payment.user_id);
+    return settled;
   }
 
   function describe(user) {
@@ -83,8 +87,6 @@ function createPro({ db, settings, fetch, now = Date.now }) {
         price: settings.price,
         days: settings.days,
         test: settings.mode === 'sandbox',
-        freeLimits: { songs: settings.freeSongLimit, playlists: settings.freePlaylistLimit },
-        used: { songs: db.getSongCount(user.id), playlists: db.getPlaylistCount(user.id) },
         methods: [...providers.values()].map(({ id, name }) => ({ id, name }))
       })
     };
@@ -137,7 +139,7 @@ function createPro({ db, settings, fetch, now = Date.now }) {
       console.error(`Payment ${payment.reference}: got ${result.amount} paisa instead of ${payment.amount}`);
       return null;
     }
-    return db.settlePayment(payment.id, result, now());
+    return settle(payment, result);
   }
 
   // Asks about payments that have no result, such as when the customer closed
@@ -159,9 +161,9 @@ function createPro({ db, settings, fetch, now = Date.now }) {
         console.error(`Could not check payment ${payment.reference}:`, error.message);
         continue; // Not an answer, so don't give up on it either
       }
-      if (result && result.status !== 'pending') db.settlePayment(payment.id, result, now());
+      if (result && result.status !== 'pending') settle(payment, result);
       else if (now() - payment.created_at > GIVE_UP_AFTER_MS) {
-        db.settlePayment(payment.id, { status: 'failed', code: result?.code, message: 'The payment was not completed' }, now());
+        settle(payment, { status: 'failed', code: result?.code, message: 'The payment was not completed' });
       }
     }
   }
@@ -172,7 +174,7 @@ function createPro({ db, settings, fetch, now = Date.now }) {
     return `Pro plan: on, PKR ${settings.price} for ${settings.days} days`;
   }
 
-  return { ready, limits, describe, startCheckout, handleReturn, checkPending, status };
+  return { ready, isPro, keepsCopies, describe, startCheckout, handleReturn, checkPending, status };
 }
 
 module.exports = { createPro, readProSettings };

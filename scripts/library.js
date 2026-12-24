@@ -16,12 +16,14 @@ const DOWNLOADS_DIR = process.env.ESOUND_DOWNLOADS_DIR || path.join(dataDir, 'do
 function readLibrary(dbPath) {
   const db = new Database(dbPath, { readonly: true });
   try {
+    const hasStatus = db.prepare('PRAGMA table_info(songs)').all().some(c => c.name === 'status');
     const count = table => db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
     return {
       users: count('users'),
       songs: count('songs'),
       playlists: count('playlists'),
-      filenames: db.prepare('SELECT filename FROM songs').all().map(r => r.filename)
+      // Songs that only a browser keeps have no file here
+      filenames: db.prepare(`SELECT filename FROM songs ${hasStatus ? "WHERE status != 'browser'" : ''}`).all().map(r => r.filename)
     };
   } finally {
     db.close();
