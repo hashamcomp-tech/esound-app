@@ -26,27 +26,6 @@ function clearPro() {
     if (state.currentView === 'pro') switchView('library');
 }
 
-// Shows the Pro page if the server refused something because of a free limit
-function offerPro(answer) {
-    if (answer.code !== 'pro_required') return false;
-    showToast(answer.error, 'info');
-    closeAddToPlaylistModal();
-    loadPro();
-    switchView('pro');
-    return true;
-}
-
-function limitRows({ freeLimits, used, pro }) {
-    return Object.entries(freeLimits)
-        .filter(([, limit]) => limit !== null)
-        .map(([kind, limit]) => `
-            <li>
-                <strong>Unlimited ${kind}</strong>
-                <span>${pro ? `You have ${used[kind]}` : `You have ${used[kind]} of the ${limit} on a free account`}</span>
-            </li>`)
-        .join('');
-}
-
 function renderPro() {
     const el = document.getElementById('pro-content');
     const plan = proPlan;
@@ -57,7 +36,17 @@ function renderPro() {
     if (paymentNote) parts.push(`<p class="pro-note" role="status">${escapeHtml(paymentNote)}</p>`);
     if (plan.pro) parts.push(`<p class="pro-status">You have Pro${until ? ` until ${until}` : ''}.</p>`);
     if (plan.available) {
-        parts.push(`<ul class="pro-features">${limitRows(plan)}</ul>`);
+        parts.push(`
+            <ul class="pro-features">
+                <li>
+                    <strong>With Pro</strong>
+                    <span>Songs you save are kept on the eSound server as well as in your browser. That includes the ones you saved before.</span>
+                </li>
+                <li>
+                    <strong>On a free account</strong>
+                    <span>Songs you save are only downloaded in your browser. If you clear it or switch device, they have to be downloaded again.</span>
+                </li>
+            </ul>`);
         // Accounts that always have Pro have nothing to buy
         if (!plan.pro || until) {
             parts.push(`

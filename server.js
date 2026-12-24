@@ -18,7 +18,11 @@ const jwt = require('jsonwebtoken');
 const db = require('./db');
 const { createPro, readProSettings } = require('./pro');
 
-const pro = createPro({ db, settings: readProSettings(config.setting) });
+const pro = createPro({
+  db,
+  settings: readProSettings(config.setting),
+  onPaid: userId => saver.copyBrowserSongs(userId).catch(error => console.error('Could not copy songs:', error))
+});
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -190,17 +194,11 @@ function requireAuth(req, res, next) {
   }
 }
 
-// Stops free accounts that have used up what they get. The code tells the page
-// to offer Pro.
-function requireRoomFor(kind) {
-  return (req, res, next) => {
-    const user = db.getUserById(req.user.id);
-    if (!user) return res.status(401).json({ error: 'Account not found' });
-    const limit = pro.limits(user)[kind];
-    const used = kind === 'songs' ? db.getSongCount(user.id) : db.getPlaylistCount(user.id);
-    if (limit === null || used < limit) return next();
-    res.status(402).json({ error: `Free accounts can have ${limit} ${kind}. Get Pro for more.`, code: 'pro_required' });
-  };
+// Where a newly saved song goes: 'saving' for a copy on the server, or
+// 'browser' for accounts whose songs the server doesn't store.
+function newSongStatus(userId) {
+  const user = db.getUserById(userId);
+  return !user || pro.keepsCopies(user) ? 'saving' : 'browser';
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -346,7 +344,7 @@ const saver = createSongSaver({
   })
 });
 
-app.post('/api/download', requireAuth, (req, res, next) => {
+app.post('/api/download', requireAuth, (req, res) => {
   const videoId = extractVideoId(req.body.url);
   if (!videoId) {
     return res.status(400).json({ error: 'Invalid YouTube URL' });
@@ -355,19 +353,12 @@ app.post('/api/download', requireAuth, (req, res, next) => {
   try {
     const existing = db.getSongByYoutubeId(videoId, req.user.id);
     if (existing) {
-      const song = existing.status === 'failed' ? saver.retry(existing) : existing;
+      const song = existing.status === 'failed' ? saver.retry(existing, newSongStatus(req.user.id)) : existing;
       return res.json({ song, alreadyExists: true });
     }
-    next();
-  } catch (error) {
-    console.error('Download error:', error);
-    res.status(500).json({ error: error.message });
-  }
-}, requireRoomFor('songs'), (req, res) => {
-  const videoId = extractVideoId(req.body.url);
-  try {
+
     // Answers at once. The browser gets the audio through /audio/live, while
-    // the server makes its own copy.
+    // the server makes its own copy, or none for a free account.
     const id = crypto.randomUUID();
     const details = cleanDetails(req.body);
     db.addSong({
@@ -377,7 +368,7 @@ app.post('/api/download', requireAuth, (req, res, next) => {
       title: details.title || PLACEHOLDER_TITLE,
       filename: `${id}.mp3`,
       youtube_id: videoId,
-      status: 'saving'
+      status: newSongStatus(req.user.id)
     });
     const song = db.getSongById(id, req.user.id);
     saver.start(song);
@@ -391,7 +382,7 @@ app.post('/api/download', requireAuth, (req, res, next) => {
 app.post('/api/songs/:id/retry', requireAuth, (req, res) => {
   const song = db.getSongById(req.params.id, req.user.id);
   if (!song) return res.status(404).json({ error: 'Song not found' });
-  res.json({ song: song.status === 'failed' ? saver.retry(song) : song });
+  res.json({ song: song.status === 'failed' ? saver.retry(song, newSongStatus(req.user.id)) : song });
 });
 
 app.delete('/api/songs/:id', requireAuth, (req, res) => {
@@ -577,7 +568,13 @@ app.get('/api/stream/:videoId', async (req, res) => {
   await relayAudio(videoId, req, res);
 });
 
-app.post('/api/upload', requireAuth, requireRoomFor('songs'), upload.single('audio'), (req, res) => {
+// An uploaded file can only be kept on the server, so it needs Pro
+function requireServerCopies(req, res, next) {
+  if (newSongStatus(req.user.id) === 'browser') return res.status(402).json({ error: 'Uploading songs needs Pro' });
+  next();
+}
+
+app.post('/api/upload', requireAuth, requireServerCopies, upload.single('audio'), (req, res) => {
   if (!req.file) {
     return res.status(400).json({ error: 'No audio file uploaded' });
   }
@@ -617,7 +614,7 @@ app.get('/api/playlists', requireAuth, (req, res) => {
   }
 });
 
-app.post('/api/playlists', requireAuth, requireRoomFor('playlists'), (req, res) => {
+app.post('/api/playlists', requireAuth, (req, res) => {
   const { name } = req.body;
   if (!name || !name.trim()) return res.status(400).json({ error: 'Playlist name is required' });
   try {
@@ -752,7 +749,11 @@ async function main() {
   }
 
   // Finish songs that were still being saved when the server last stopped
-  db.getSavingSongs().forEach(saver.start);
+  for (const user of db.getUsersWithBrowserSongs()) {
+    // Pro that was given in the settings instead of paid for
+    if (pro.isPro(user)) db.getBrowserSongs(user.id).forEach(song => db.updateSong(song.id, { status: 'saving' }));
+  }
+  saver.resume(db.getUnfinishedSongs(PLACEHOLDER_TITLE)).catch(error => console.error('Could not finish saving songs:', error));
 
   // Payments whose customer never came back from the payment page
   if (pro.ready) {

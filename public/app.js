@@ -740,7 +740,7 @@ async function showSongs(songs, query) {
         state.queue.sync('library', songs);
     }
     await loadKeptSongs();
-    songs.filter(s => s.status === 'saving').forEach(saveInBrowser);
+    songs.filter(s => s.status === 'saving' || s.status === 'browser').forEach(saveInBrowser);
     renderLibrary();
     cacheSongsForOffline(songs);
     watchSavingSongs();
@@ -762,7 +762,7 @@ async function refreshLibrary() {
 
     const old = new Map(before.map(s => [s.id, s]));
     for (const song of songs) {
-        if (song.status === 'failed' && old.get(song.id)?.status === 'saving') {
+        if (song.status === 'failed' && ['saving', 'browser'].includes(old.get(song.id)?.status)) {
             showToast(`Could not save ${song.title}`, 'error');
         }
         // A pasted link gets its real name while it may already be playing
@@ -834,6 +834,8 @@ async function fetchLibrary() {
 // The server adds a song to the library at once and makes its own copy in the
 // background. Until that is done the audio comes from /audio/live, straight
 // from YouTube, and this page (not the service worker) keeps it for offline use.
+// Songs of free accounts ('browser') never get a server copy: this browser's is
+// the only one, and another browser downloads its own the same way.
 const AUDIO_CACHE = 'esound-audio-v5'; // Same as in sw.js
 const SAVE_ATTEMPTS = 3;
 const browserSaves = new Map(); // filename -> { abort } for songs being downloaded
@@ -944,10 +946,12 @@ async function downloadLiveSong(filename, save) {
     }));
 }
 
-// Checks back until the server has its own copy of every song on screen
+// Checks back until nothing about the songs on screen is still being worked out
+const PLACEHOLDER_TITLE = 'Adding song…'; // Same as in song-saver.js
+const isUnfinished = s => s.status === 'saving' || (s.status === 'browser' && s.title === PLACEHOLDER_TITLE);
 let savingTimer = null;
 function watchSavingSongs() {
-    if (savingTimer || !state.songs.some(s => s.status === 'saving')) return;
+    if (savingTimer || !state.songs.some(isUnfinished)) return;
     savingTimer = setTimeout(async () => {
         if (auth.token) await refreshLibrary();
         savingTimer = null;
@@ -2000,14 +2004,13 @@ async function downloadURL(url, details = {}) {
             if (data.alreadyExists) {
                 showToast('Song already exists in library', 'info');
             } else {
-                showToast('Saved to your library', 'success');
+                showToast(data.song.status === 'browser' ? 'Added. Downloading to this browser' : 'Saved to your library', 'success');
                 addRecentDownload(data.song);
             }
             browserSaveGaveUp.delete(data.song.filename);
             await refreshLibrary();
             return true;
         } else {
-            if (offerPro(data)) return false;
             throw new Error(data.error || 'Download failed');
         }
     } catch (err) {
@@ -2375,7 +2378,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 body: JSON.stringify({ name })
             });
             const data = res && await res.json();
-            if (data && offerPro(data)) return;
             if (!res || !res.ok) throw new Error('Failed');
             state.playlists.unshift(data.playlist);
             renderSidebarPlaylists();
@@ -2396,7 +2398,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 body: JSON.stringify({ name: name.trim() })
             });
             const data = res && await res.json();
-            if (data && offerPro(data)) return;
             if (!res || !res.ok) throw new Error('Failed');
             state.playlists.unshift(data.playlist);
             renderSidebarPlaylists();

@@ -75,12 +75,14 @@ function createSongSaver({ db, downloadsDir, getDetails, download }) {
     }
   }
 
+  // Saves a song. One with the status 'browser' only gets its details looked
+  // up: its audio is kept by the browser that saved it and never stored here.
   async function start(song) {
     if (jobs.has(song.id)) return;
     jobs.add(song.id);
     try {
       await fillInDetails(song);
-      await inTurn(() => makeCopy(song));
+      if (current(song)?.status !== 'browser') await inTurn(() => makeCopy(song));
     } catch (error) {
       console.error(`Could not save ${song.youtube_id}:`, error.message);
       db.updateSong(song.id, { status: 'failed' });
@@ -89,13 +91,27 @@ function createSongSaver({ db, downloadsDir, getDetails, download }) {
     }
   }
 
-  function retry(song) {
-    db.updateSong(song.id, { status: 'saving' });
+  // status is 'saving' for a copy on the server, or 'browser' for none
+  function retry(song, status = 'saving') {
+    db.updateSong(song.id, { status });
     start(song);
     return current(song);
   }
 
-  return { start, retry };
+  // Works through a list one song at a time, so that a long one doesn't start
+  // hundreds of lookups at once or hold up songs people save meanwhile.
+  async function resume(songs) {
+    for (const song of songs) await start(song);
+  }
+
+  // Makes server copies of the songs an account so far only has in its browser
+  function copyBrowserSongs(userId) {
+    const songs = db.getBrowserSongs(userId);
+    songs.forEach(song => db.updateSong(song.id, { status: 'saving' }));
+    return resume(songs);
+  }
+
+  return { start, retry, resume, copyBrowserSongs };
 }
 
 module.exports = { createSongSaver, cleanDetails, PLACEHOLDER_TITLE };

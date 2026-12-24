@@ -3,10 +3,6 @@ const assert = require('node:assert/strict');
 
 // Read when the server loads. Real payments, so every account can see Pro.
 Object.assign(process.env, {
-  PRO_PRICE_PKR: '500',
-  PRO_DAYS: '30',
-  FREE_SONG_LIMIT: '2',
-  FREE_PLAYLIST_LIMIT: '1',
   PRO_USERS: 'owner',
   PUBLIC_URL: 'https://music.test/',
   JAZZCASH_MODE: 'production',
@@ -14,7 +10,7 @@ Object.assign(process.env, {
   JAZZCASH_PASSWORD: 'pass',
   JAZZCASH_INTEGRITY_SALT: 'salt123'
 });
-const { request, setup, cleanup, createUser, addSong } = require('./helpers');
+const { request, setup, cleanup, createUser } = require('./helpers');
 const { secureHash } = require('../payments/jazzcash');
 const { createPro, readProSettings } = require('../pro');
 
@@ -63,29 +59,9 @@ describe('JazzCash signatures', () => {
   });
 });
 
-describe('free limits', () => {
-  it('stop new songs and playlists, but keep what is there', async () => {
-    const user = await createUser();
-    addSong(user.user.id, { youtube_id: 'aaaaaaaaaaa' });
-    addSong(user.user.id);
-
-    const download = await post(user, '/api/download', { url: 'https://youtu.be/bbbbbbbbbbb' });
-    assert.equal(download.status, 402);
-    assert.equal(download.body.code, 'pro_required');
-    const upload = await request(app).post('/api/upload').set('Authorization', user.auth).attach('audio', Buffer.from('x'), 'x.mp3');
-    assert.equal(upload.status, 402);
-    const again = await post(user, '/api/download', { url: 'https://youtu.be/aaaaaaaaaaa' });
-    assert.equal(again.body.alreadyExists, true);
-    assert.equal((await get(user, '/api/songs')).body.count, 2);
-
-    assert.equal((await post(user, '/api/playlists', { name: 'one' })).status, 200);
-    assert.equal((await post(user, '/api/playlists', { name: 'two' })).status, 402);
-  });
-
-  it('do not apply to accounts that always have Pro', async () => {
+describe('accounts that always have Pro', () => {
+  it('have nothing to pay', async () => {
     const owner = await createUser({ username: 'owner' });
-    await post(owner, '/api/playlists', { name: 'one' });
-    assert.equal((await post(owner, '/api/playlists', { name: 'two' })).status, 200);
     assert.equal((await get(owner, '/api/pro')).body.pro, true);
     assert.equal((await post(owner, '/api/pro/checkout', { method: 'jazzcash' })).status, 409);
   });
@@ -100,14 +76,14 @@ describe('paying', () => {
   it('sends a signed form for the right amount, without the salt', async () => {
     const { url, fields } = await checkout(await createUser());
     assert.equal(url, 'https://payments.jazzcash.com.pk/CustomerPortal/transactionmanagement/merchantform/');
-    assert.equal(fields.pp_Amount, '50000');
+    assert.equal(fields.pp_Amount, '20000');
     assert.equal(fields.pp_ReturnURL, 'https://music.test/api/payments/jazzcash/return');
     assert.match(fields.pp_TxnRefNo, /^T\d{19}$/);
     assert.equal(fields.pp_SecureHash, secureHash(fields, 'salt123'));
     assert.ok(!JSON.stringify(fields).includes('salt123'));
   });
 
-  it('starts Pro once per payment, and lifts the limits', async () => {
+  it('starts Pro once per payment', async () => {
     const user = await createUser();
     const started = await checkout(user);
     const body = sign(answer(started));
@@ -123,9 +99,6 @@ describe('paying', () => {
     await sendReturn(body); // Sent twice
     await sendReturn(sign(answer(started, { pp_ResponseCode: '999' }))); // A late failure
     assert.equal((await get(user, '/api/pro')).body.proUntil, proUntil);
-
-    await post(user, '/api/playlists', { name: 'one' });
-    assert.equal((await post(user, '/api/playlists', { name: 'two' })).status, 200);
 
     await sendReturn(sign(answer(await checkout(user)))); // Paying early adds time
     assert.equal((await get(user, '/api/pro')).body.proUntil, proUntil + 30 * DAY);
@@ -242,19 +215,17 @@ describe('payments whose customer never came back', () => {
 describe('settings', () => {
   const user = { id: 'x', username: 'sam', pro_until: null };
   const complete = {
-    PRO_PRICE_PKR: '500',
-    FREE_SONG_LIMIT: '2',
     PUBLIC_URL: 'https://music.test',
     JAZZCASH_MERCHANT_ID: 'MC1',
     JAZZCASH_PASSWORD: 'pass',
     JAZZCASH_INTEGRITY_SALT: 'salt123'
   };
 
-  it('keep Pro hidden and accounts unlimited until everything is set', () => {
+  it('keep Pro hidden and copy all songs until everything is set', () => {
     for (const name of Object.keys(complete)) {
       const pro = createPro({ db, settings: settingsFrom({ ...complete, JAZZCASH_MODE: 'production', [name]: null }) });
       assert.equal(pro.describe(user).available, false, name);
-      assert.deepEqual(pro.limits(user), { songs: null, playlists: null });
+      assert.equal(pro.keepsCopies(user), true);
       assert.throws(() => pro.startCheckout(user, 'jazzcash'), { status: 404 });
     }
   });
@@ -262,11 +233,12 @@ describe('settings', () => {
   it('show test payments to testers only', () => {
     const pro = createPro({ db, settings: settingsFrom({ ...complete, PRO_TESTERS: 'tess, tom' }) });
     assert.equal(pro.describe(user).available, false);
-    assert.deepEqual(pro.limits(user), { songs: null, playlists: null });
+    assert.equal(pro.keepsCopies(user), true);
     assert.throws(() => pro.startCheckout(user, 'jazzcash'), { status: 404 });
     const tester = { ...user, username: 'tom' };
     assert.equal(pro.describe(tester).test, true);
-    assert.equal(pro.limits(tester).songs, 2);
+    assert.equal(pro.keepsCopies(tester), false);
+    assert.equal(pro.keepsCopies({ ...tester, pro_until: Date.now() + 1000 }), true);
     assert.match(pro.startCheckout(tester, 'jazzcash').url, /^https:\/\/sandbox\.jazzcash\.com\.pk\//);
   });
 
