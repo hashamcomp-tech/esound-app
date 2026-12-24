@@ -46,6 +46,12 @@ async function initialize() {
     db.exec('ALTER TABLE songs ADD COLUMN user_id TEXT');
   }
 
+  // Migration: whether the server has its own copy yet: 'saving', 'ready' or
+  // 'failed'. Songs from before this column all have one.
+  if (!songColumns.includes('status')) {
+    db.exec("ALTER TABLE songs ADD COLUMN status TEXT NOT NULL DEFAULT 'ready'");
+  }
+
   // Migration: drop old UNIQUE constraint on youtube_id (it's now per-user).
   // Auto-indexes backing a UNIQUE constraint can't be dropped, so ignore errors.
   try { db.exec('DROP INDEX IF EXISTS sqlite_autoindex_songs_2'); } catch (e) { /* ignore */ }
@@ -131,10 +137,10 @@ function updateUser(id, fields) {
 
 // ─── Song functions (all scoped by user_id) ───────────────────────────────────
 
-function addSong({ id, user_id, title, artist, duration, filename, thumbnail, youtube_id, filesize }) {
+function addSong({ id, user_id, title, artist, duration, filename, thumbnail, youtube_id, filesize, status }) {
   run(
-    `INSERT OR IGNORE INTO songs (id, user_id, title, artist, duration, filename, thumbnail, youtube_id, filesize)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT OR IGNORE INTO songs (id, user_id, title, artist, duration, filename, thumbnail, youtube_id, filesize, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
       user_id || null,
@@ -144,7 +150,8 @@ function addSong({ id, user_id, title, artist, duration, filename, thumbnail, yo
       filename,
       thumbnail || null,
       youtube_id || null,
-      filesize || 0
+      filesize || 0,
+      status || 'ready'
     ]
   );
 }
@@ -189,6 +196,22 @@ function deleteSong(id, userId) {
 function getSongByYoutubeId(ytId, userId) {
   if (!ytId) return null;
   return one('SELECT * FROM songs WHERE youtube_id = ? AND user_id = ?', [ytId, userId]);
+}
+
+// For serving audio, where only the file name is known.
+function getSongByFilename(filename) {
+  return one('SELECT * FROM songs WHERE filename = ?', [filename]);
+}
+
+function getSavingSongs() {
+  return all("SELECT * FROM songs WHERE status = 'saving'");
+}
+
+function updateSong(id, fields) {
+  const allowed = ['title', 'artist', 'duration', 'thumbnail', 'filesize', 'status'];
+  const names = Object.keys(fields).filter(name => allowed.includes(name));
+  if (names.length === 0) return;
+  run(`UPDATE songs SET ${names.map(name => `${name} = ?`).join(', ')} WHERE id = ?`, [...names.map(name => fields[name]), id]);
 }
 
 function getSongCount(userId) {
@@ -263,6 +286,9 @@ module.exports = {
   getSongById,
   deleteSong,
   getSongByYoutubeId,
+  getSongByFilename,
+  getSavingSongs,
+  updateSong,
   getSongCount,
   // migration
   _migrateToAdmin,

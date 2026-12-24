@@ -5,6 +5,7 @@
  *  - /api/* (GET, except the ones below): network-first, cache fallback
  *  - /api/search, /api/recommendations, /api/up-next, /api/stream-url: network-only (require live YouTube access), fallback to offline json
  *  - /api/stream/*: not handled here (live preview audio, never cached)
+ *  - /audio/live/*: not handled here (songs the server is still saving; app.js keeps them)
  *  - /audio/*: cache-first, so downloaded songs play with no network at all
  *  - Cross-origin fonts & thumbnail images: cache-first, best-effort
  */
@@ -109,6 +110,9 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
   const sameOrigin = url.origin === self.location.origin;
+
+  // A song the server is still saving: streamed directly, like a preview
+  if (sameOrigin && url.pathname.startsWith('/audio/live/')) return;
 
   // Downloaded song audio
   if (sameOrigin && url.pathname.startsWith('/audio/')) {
