@@ -151,3 +151,57 @@ describe('saving a song', () => {
     assert.equal((await request(app).get('/audio/live/nope.mp3')).status, 404);
   });
 });
+
+describe('cloud sync', () => {
+  const setSync = (cloudSync, auth = alice.auth) => request(app).put('/api/settings').set('Authorization', auth).send({ cloudSync });
+  const hasFile = song => fs.existsSync(path.join(downloadsDir, song.filename));
+  beforeEach(() => setSync(true));
+
+  it('is on to begin with, and separate for each user', async () => {
+    const bob = await createUser();
+    await setSync(false);
+    const read = auth => request(app).get('/api/settings').set('Authorization', auth);
+    assert.deepEqual((await read(bob.auth)).body, { cloudSync: true, cloudSyncAvailable: true });
+    assert.deepEqual((await read(alice.auth)).body, { cloudSync: false, cloudSyncAvailable: true });
+  });
+
+  it('needs a login and a true or false value', async () => {
+    assert.equal((await request(app).get('/api/settings')).status, 401);
+    assert.equal((await request(app).put('/api/settings').send({ cloudSync: false })).status, 401);
+    assert.equal((await setSync('no')).status, 400);
+  });
+
+  it('stores no new songs when off, keeps the old ones, and catches up when on', async () => {
+    const old = (await save(newVideo())).body.song;
+    await reaches(old.id, 'ready');
+
+    await setSync(false);
+    const { body } = await save(newVideo());
+    assert.equal(body.song.status, 'browser');
+    await until(async () => (await songs()).find(s => s.id === body.song.id).title === 'Looked up title');
+    assert.equal(hasFile(body.song), false);
+    assert.equal(hasFile(old), true);
+    assert.equal((await request(app).get(`/audio/live/${body.song.filename}`)).status, 200);
+
+    await setSync(true);
+    await reaches(body.song.id, 'ready');
+    assert.equal(hasFile(body.song), true);
+  });
+
+  it('drops copies still being made when turned off', async () => {
+    fs.writeFileSync(file('hold'), '');
+    const { body } = await save(newVideo());
+    await until(() => downloads() === 1);
+    await setSync(false);
+    fs.rmSync(file('hold'));
+    await new Promise(resolve => setTimeout(resolve, 400));
+    assert.equal((await songs()).find(s => s.id === body.song.id).status, 'browser');
+    assert.equal(hasFile(body.song), false);
+  });
+
+  it('refuses uploads when off', async () => {
+    await setSync(false);
+    const res = await request(app).post('/api/upload').set('Authorization', alice.auth).attach('audio', Buffer.from('x'), 'x.mp3');
+    assert.equal(res.status, 409);
+  });
+});

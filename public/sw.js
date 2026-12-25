@@ -4,10 +4,11 @@
  *  - App shell (html/css/js/manifest/icons): network-first, cache fallback
  *  - /api/* (GET, except the ones below): network-first, cache fallback
  *  - /api/search, /api/recommendations, /api/up-next, /api/stream-url: network-only (require live YouTube access), fallback to offline json
- *  - /api/pro, /api/payments/*: network-only (an old answer would be wrong)
+ *  - /api/pro, /api/settings, /api/payments/*: network-only (an old answer would be wrong)
  *  - /api/stream/*: not handled here (live preview audio, never cached)
  *  - /audio/live/*: not handled here (songs the server is still saving; app.js keeps them)
- *  - /audio/*: cache-first, so downloaded songs play with no network at all
+ *  - /audio/*: cache-first, so downloaded songs play with no network at all.
+ *    Nothing new is stored while "Local downloads" is off in Settings.
  *  - Cross-origin fonts & thumbnail images: cache-first, best-effort
  */
 
@@ -17,12 +18,18 @@ const API_CACHE = `esound-api-${VERSION}`;
 const AUDIO_CACHE = `esound-audio-${VERSION}`;
 const IMAGE_CACHE = `esound-images-${VERSION}`;
 
+// Holds an entry for LOCAL_DOWNLOADS_OFF while that setting is off. A service
+// worker can't read localStorage. Same names as in settings.js.
+const SETTINGS_CACHE = 'esound-settings';
+const LOCAL_DOWNLOADS_OFF = '/settings/local-downloads-off';
+
 const SHELL_ASSETS = [
   '/',
   '/index.html',
   '/queue.js',
   '/app.js',
   '/pro.js',
+  '/settings.js',
   '/styles.css',
   '/manifest.json',
   '/icon-192.png',
@@ -30,7 +37,7 @@ const SHELL_ASSETS = [
   '/icon-512-maskable.png'
 ];
 
-const ALL_CACHES = [SHELL_CACHE, API_CACHE, AUDIO_CACHE, IMAGE_CACHE];
+const ALL_CACHES = [SHELL_CACHE, API_CACHE, AUDIO_CACHE, IMAGE_CACHE, SETTINGS_CACHE];
 
 // --- Install: precache the app shell ---
 self.addEventListener('install', (event) => {
@@ -61,6 +68,11 @@ self.addEventListener('activate', (event) => {
 });
 
 // --- Helpers ---
+
+async function localDownloadsOn() {
+  const cache = await caches.open(SETTINGS_CACHE);
+  return !await cache.match(LOCAL_DOWNLOADS_OFF);
+}
 
 async function networkFirst(request, cacheName) {
   const cache = await caches.open(cacheName);
@@ -154,7 +166,7 @@ self.addEventListener('fetch', (event) => {
 
       // Network fallback
       const response = await fetch(request);
-      if (response && response.status === 200) {
+      if (response && response.status === 200 && await localDownloadsOn()) {
         cache.put(request.url, response.clone());
       }
       return response;
@@ -166,7 +178,7 @@ self.addEventListener('fetch', (event) => {
   if (sameOrigin && url.pathname.startsWith('/api/stream/')) return;
 
   if (sameOrigin && url.pathname.startsWith('/api/')) {
-    if (['/api/search', '/api/recommendations', '/api/up-next', '/api/stream-url', '/api/pro'].includes(url.pathname) || url.pathname.startsWith('/api/payments/')) {
+    if (['/api/search', '/api/recommendations', '/api/up-next', '/api/stream-url', '/api/pro', '/api/settings'].includes(url.pathname) || url.pathname.startsWith('/api/payments/')) {
       event.respondWith(
         fetch(request).catch(() => jsonOffline('You are offline'))
       );
@@ -275,7 +287,8 @@ async function syncSongs(client) {
 
         notify('SYNC_START');
         const done = await saveSong(audioCache, audioUrl);
-        if (!done) continue;
+        // Try again, or move on if the list was replaced or emptied meanwhile
+        if (!done || syncQueue[0] !== song) continue;
 
         // Breathing room between downloads
         await new Promise((r) => setTimeout(r, 500));
@@ -303,6 +316,12 @@ self.addEventListener('message', (event) => {
 
   if (data.type === 'RESUME_SYNC') {
     syncPaused = false;
+  }
+
+  // Local downloads were turned off
+  if (data.type === 'STOP_SYNC') {
+    syncQueue = [];
+    if (currentDownload) currentDownload.abort();
   }
 
   if (data.type === 'CACHE_SONGS' && Array.isArray(data.songs)) {

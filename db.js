@@ -62,6 +62,11 @@ async function initialize() {
     db.exec('ALTER TABLE users ADD COLUMN pro_until INTEGER');
   }
 
+  // Migration: the cloud sync setting, 1 if the user wants copies on the server
+  if (!userColumns.includes('cloud_sync')) {
+    db.exec('ALTER TABLE users ADD COLUMN cloud_sync INTEGER NOT NULL DEFAULT 1');
+  }
+
   // Payments for the Pro plan. status is 'pending', 'paid' or 'failed', amount
   // is in the currency's smallest unit (paisa), and times are in milliseconds.
   db.exec(`
@@ -147,7 +152,7 @@ function getAllUsernames() {
 }
 
 function updateUser(id, fields) {
-  const allowed = ['username', 'email', 'password_hash'];
+  const allowed = ['username', 'email', 'password_hash', 'cloud_sync'];
   const sets = [];
   const values = [];
   for (const [key, val] of Object.entries(fields)) {
@@ -237,6 +242,11 @@ function getUnfinishedSongs(placeholder) {
 
 function getBrowserSongs(userId) {
   return all("SELECT * FROM songs WHERE status = 'browser' AND user_id = ? ORDER BY added_at DESC", [userId]);
+}
+
+// Songs still waiting for their server copy are kept in the browser instead
+function stopSavingSongs(userId) {
+  run("UPDATE songs SET status = 'browser' WHERE status = 'saving' AND user_id = ?", [userId]);
 }
 
 function getUsersWithBrowserSongs() {
@@ -373,6 +383,7 @@ module.exports = {
   getUnfinishedSongs,
   getBrowserSongs,
   getUsersWithBrowserSongs,
+  stopSavingSongs,
   updateSong,
   getSongCount,
   // payments

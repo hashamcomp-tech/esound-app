@@ -32,6 +32,9 @@ function createSongSaver({ db, downloadsDir, getDetails, download }) {
 
   const current = song => db.getSongById(song.id, song.user_id);
 
+  // False once the song is deleted, or its user turned cloud sync off
+  const wantsCopy = song => current(song)?.status === 'saving';
+
   async function inTurn(task) {
     if (running >= MAX_DOWNLOADS) await new Promise(resolve => waiting.push(resolve));
     else running += 1;
@@ -59,12 +62,12 @@ function createSongSaver({ db, downloadsDir, getDetails, download }) {
   }
 
   async function makeCopy(song) {
-    if (!current(song)) return; // Deleted while it waited
+    if (!wantsCopy(song)) return; // Changed while it waited
     // Written under another name, so a half-finished file is never played
     const prefix = `${song.id}.saving`;
     try {
       await download(song.youtube_id, path.join(downloadsDir, `${prefix}.%(ext)s`));
-      if (!current(song)) return;
+      if (!wantsCopy(song)) return;
       const file = path.join(downloadsDir, song.filename);
       fs.renameSync(path.join(downloadsDir, `${prefix}.mp3`), file);
       db.updateSong(song.id, { status: 'ready', filesize: fs.statSync(file).size });
@@ -80,12 +83,15 @@ function createSongSaver({ db, downloadsDir, getDetails, download }) {
   async function start(song) {
     if (jobs.has(song.id)) return;
     jobs.add(song.id);
+    let copying = false;
     try {
       await fillInDetails(song);
-      if (current(song)?.status !== 'browser') await inTurn(() => makeCopy(song));
+      copying = current(song)?.status !== 'browser';
+      if (copying) await inTurn(() => makeCopy(song));
     } catch (error) {
       console.error(`Could not save ${song.youtube_id}:`, error.message);
-      db.updateSong(song.id, { status: 'failed' });
+      // A copy that is no longer wanted can't fail
+      if (!copying || wantsCopy(song)) db.updateSong(song.id, { status: 'failed' });
     } finally {
       jobs.delete(song.id);
     }
@@ -101,14 +107,17 @@ function createSongSaver({ db, downloadsDir, getDetails, download }) {
   // Works through a list one song at a time, so that a long one doesn't start
   // hundreds of lookups at once or hold up songs people save meanwhile.
   async function resume(songs) {
-    for (const song of songs) await start(song);
+    for (const song of songs) {
+      // Skip any that changed while they waited, such as by turning sync off
+      if (current(song)?.status === song.status) await start(song);
+    }
   }
 
   // Makes server copies of the songs an account so far only has in its browser
   function copyBrowserSongs(userId) {
     const songs = db.getBrowserSongs(userId);
     songs.forEach(song => db.updateSong(song.id, { status: 'saving' }));
-    return resume(songs);
+    return resume(songs.map(current));
   }
 
   return { start, retry, resume, copyBrowserSongs };

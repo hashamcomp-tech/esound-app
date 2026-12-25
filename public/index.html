@@ -12,6 +12,7 @@
     <script src="queue.js" defer></script>
     <script src="app.js" defer></script>
     <script src="pro.js" defer></script>
+    <script src="settings.js" defer></script>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22currentColor%22 stroke-width=%222%22><path d=%22M9 18V5l12-2v13%22/><circle cx=%226%22 cy=%2218%22 r=%223%22/><circle cx=%2218%22 cy=%2216%22 r=%223%22/></svg>">
 
     <!-- PWA -->
@@ -118,11 +119,13 @@
             </div>
             <div class="sidebar-footer">
                 <div class="user-info">
-                    <div class="user-avatar" id="user-avatar">?</div>
-                    <div class="user-details">
-                        <div class="user-name" id="user-name">Loading...</div>
-                        <span id="song-count" class="user-song-count">0 songs</span>
-                    </div>
+                    <button class="profile-btn" id="profile-btn" title="Settings">
+                        <span class="user-avatar" id="user-avatar">?</span>
+                        <span class="user-details">
+                            <span class="user-name" id="user-name">Loading...</span>
+                            <span id="song-count" class="user-song-count">0 songs</span>
+                        </span>
+                    </button>
                     <button class="logout-btn" id="logout-btn" title="Sign out">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
                     </button>
@@ -235,6 +238,39 @@
                 <div id="pro-content" class="pro-card">
                     <!-- Populated by JS -->
                 </div>
+            </div>
+
+            <div id="view-settings" class="view hidden-view">
+                <div class="view-header">
+                    <h1>Settings</h1>
+                </div>
+                <section class="settings-card" aria-labelledby="settings-account">
+                    <h2 id="settings-account">Account</h2>
+                    <dl class="settings-account">
+                        <dt>Username</dt>
+                        <dd id="settings-username"></dd>
+                        <dt>Email</dt>
+                        <dd id="settings-email"></dd>
+                    </dl>
+                </section>
+                <section class="settings-card" aria-labelledby="settings-advanced">
+                    <h2 id="settings-advanced">Advanced settings</h2>
+                    <label class="setting">
+                        <span class="setting-text">
+                            <span class="setting-name">Local downloads</span>
+                            <span class="setting-help" id="local-downloads-help"></span>
+                        </span>
+                        <input type="checkbox" role="switch" class="switch" id="local-downloads" aria-describedby="local-downloads-help" disabled>
+                    </label>
+                    <label class="setting">
+                        <span class="setting-text">
+                            <span class="setting-name">Cloud sync</span>
+                            <span class="setting-help" id="cloud-sync-help"></span>
+                        </span>
+                        <input type="checkbox" role="switch" class="switch" id="cloud-sync" aria-describedby="cloud-sync-help" disabled>
+                    </label>
+                    <p class="settings-note hidden" id="settings-note" role="status">Both are off, so songs you save are only listed in your library. They play from YouTube, and not offline.</p>
+                </section>
             </div>
 
             <!-- Playlist Songs View -->

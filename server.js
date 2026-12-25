@@ -21,8 +21,14 @@ const { createPro, readProSettings } = require('./pro');
 const pro = createPro({
   db,
   settings: readProSettings(config.setting),
-  onPaid: userId => saver.copyBrowserSongs(userId).catch(error => console.error('Could not copy songs:', error))
+  onPaid: userId => {
+    if (db.getUserById(userId)?.cloud_sync) copyToServer(userId);
+  }
 });
+
+function copyToServer(userId) {
+  saver.copyBrowserSongs(userId).catch(error => console.error('Could not copy songs:', error));
+}
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -195,10 +201,11 @@ function requireAuth(req, res, next) {
 }
 
 // Where a newly saved song goes: 'saving' for a copy on the server, or
-// 'browser' for accounts whose songs the server doesn't store.
+// 'browser' for accounts whose songs the server doesn't store, because they
+// need Pro for that or turned cloud sync off.
 function newSongStatus(userId) {
   const user = db.getUserById(userId);
-  return !user || pro.keepsCopies(user) ? 'saving' : 'browser';
+  return !user || (pro.keepsCopies(user) && user.cloud_sync) ? 'saving' : 'browser';
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -277,6 +284,36 @@ app.get('/api/auth/me', requireAuth, (req, res) => {
   const user = db.getUserById(req.user.id);
   if (!user) return res.status(404).json({ error: 'User not found' });
   res.json({ id: user.id, username: user.username, email: user.email });
+});
+
+// ─── Settings ─────────────────────────────────────────────────────────────────
+
+// cloudSync says whether songs this user saves are copied to the server.
+// Without cloudSyncAvailable they need Pro first.
+function describeSettings(user) {
+  const cloudSyncAvailable = pro.keepsCopies(user);
+  return { cloudSync: cloudSyncAvailable && Boolean(user.cloud_sync), cloudSyncAvailable };
+}
+
+app.get('/api/settings', requireAuth, (req, res) => {
+  const user = db.getUserById(req.user.id);
+  if (!user) return res.status(404).json({ error: 'User not found' });
+  res.json(describeSettings(user));
+});
+
+app.put('/api/settings', requireAuth, (req, res) => {
+  const user = db.getUserById(req.user.id);
+  if (!user) return res.status(404).json({ error: 'User not found' });
+  const { cloudSync } = req.body;
+  if (typeof cloudSync !== 'boolean') return res.status(400).json({ error: 'cloudSync must be true or false' });
+  if (cloudSync && !pro.keepsCopies(user)) return res.status(402).json({ error: 'Cloud sync needs Pro' });
+
+  db.updateUser(user.id, { cloud_sync: cloudSync ? 1 : 0 });
+  // Songs the server already has stay there. Turning it on also copies the
+  // ones saved while it was off.
+  if (cloudSync) copyToServer(user.id);
+  else db.stopSavingSongs(user.id);
+  res.json(describeSettings(db.getUserById(user.id)));
 });
 
 // ─── Pro plan ─────────────────────────────────────────────────────────────────
@@ -568,9 +605,11 @@ app.get('/api/stream/:videoId', async (req, res) => {
   await relayAudio(videoId, req, res);
 });
 
-// An uploaded file can only be kept on the server, so it needs Pro
+// An uploaded file can only be kept on the server, so it needs cloud sync
 function requireServerCopies(req, res, next) {
-  if (newSongStatus(req.user.id) === 'browser') return res.status(402).json({ error: 'Uploading songs needs Pro' });
+  const user = db.getUserById(req.user.id);
+  if (user && !pro.keepsCopies(user)) return res.status(402).json({ error: 'Uploading songs needs Pro' });
+  if (user && !user.cloud_sync) return res.status(409).json({ error: 'Turn on cloud sync in Settings to upload songs' });
   next();
 }
 
@@ -751,7 +790,7 @@ async function main() {
   // Finish songs that were still being saved when the server last stopped
   for (const user of db.getUsersWithBrowserSongs()) {
     // Pro that was given in the settings instead of paid for
-    if (pro.isPro(user)) db.getBrowserSongs(user.id).forEach(song => db.updateSong(song.id, { status: 'saving' }));
+    if (pro.isPro(user) && user.cloud_sync) db.getBrowserSongs(user.id).forEach(song => db.updateSong(song.id, { status: 'saving' }));
   }
   saver.resume(db.getUnfinishedSongs(PLACEHOLDER_TITLE)).catch(error => console.error('Could not finish saving songs:', error));
 
