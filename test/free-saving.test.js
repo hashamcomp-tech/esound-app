@@ -81,6 +81,14 @@ describe('saving on a free account', () => {
     assert.equal(hasFile(song), false);
   });
 
+  it('has no cloud sync to turn on', async () => {
+    const user = await createUser();
+    const settings = await request(app).get('/api/settings').set('Authorization', user.auth);
+    assert.deepEqual(settings.body, { cloudSync: false, cloudSyncAvailable: false });
+    const res = await request(app).put('/api/settings').set('Authorization', user.auth).send({ cloudSync: true });
+    assert.equal(res.status, 402);
+  });
+
   it('refuses uploads, which only the server could keep', async () => {
     const user = await createUser();
     const res = await request(app).post('/api/upload').set('Authorization', user.auth).attach('audio', Buffer.from('x'), 'x.mp3');
@@ -109,6 +117,17 @@ describe('saving with Pro', () => {
     new Database(process.env.ESOUND_DB_PATH).prepare('UPDATE users SET pro_until = 1 WHERE id = ?').run(user.user.id);
     assert.equal((await save(user)).status, 'browser');
     assert.equal(hasFile(earlier[0]), true);
+  });
+
+  it('copies nothing after paying if cloud sync was turned off', async () => {
+    const user = await createUser();
+    await request(app).put('/api/settings').set('Authorization', user.auth).send({ cloudSync: false });
+    const song = await save(user);
+    await until(user, song, row => row.title === 'Looked up');
+    await pay(user);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(db.getSongById(song.id, user.user.id).status, 'browser');
+    assert.equal((await save(user)).status, 'browser');
   });
 
   it('keeps songs of accounts that always have Pro', async () => {

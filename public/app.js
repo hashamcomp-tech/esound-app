@@ -139,6 +139,7 @@ function logout() {
     DOM.forYou.groups.innerHTML = '';
     state.forYou.userId = null;
     clearPro();
+    clearSettings();
 }
 
 function showApp(user) {
@@ -210,7 +211,8 @@ const DOM = {
         foryou: document.getElementById('view-foryou'),
         search: document.getElementById('view-search'),
         download: document.getElementById('view-download'),
-        pro: document.getElementById('view-pro')
+        pro: document.getElementById('view-pro'),
+        settings: document.getElementById('view-settings')
     },
     nav: {
         btns: document.querySelectorAll('.nav-btn'),
@@ -698,14 +700,14 @@ function switchView(viewName) {
         }
     });
 
-    // Update views
-    Object.keys(DOM.views).forEach(key => {
-        if (key === viewName) {
-            DOM.views[key].classList.remove('hidden-view');
-        } else {
-            DOM.views[key].classList.add('hidden-view');
-        }
+    // Update views, including an open playlist, which isn't in DOM.views
+    document.querySelectorAll('.view').forEach(view => {
+        view.classList.toggle('hidden-view', view !== DOM.views[viewName]);
     });
+    if (state.currentPlaylistId) {
+        state.currentPlaylistId = null;
+        renderSidebarPlaylists();
+    }
 
     refreshForYouIfStale();
 }
@@ -740,9 +742,8 @@ async function showSongs(songs, query) {
         state.queue.sync('library', songs);
     }
     await loadKeptSongs();
-    songs.filter(s => s.status === 'saving' || s.status === 'browser').forEach(saveInBrowser);
+    downloadSongs(songs);
     renderLibrary();
-    cacheSongsForOffline(songs);
     watchSavingSongs();
 }
 
@@ -845,6 +846,7 @@ let lastBrowserSave = Promise.resolve();
 
 async function loadKeptSongs() {
     if (!('caches' in window)) return;
+    await loadLocalDownloads();
     try {
         const cache = await caches.open(AUDIO_CACHE);
         const keys = await cache.keys();
@@ -877,7 +879,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 // Downloads a newly saved song to this browser, one at a time
 function saveInBrowser(song) {
     const { filename } = song;
-    if (!('caches' in window) || browserSaves.has(filename) || browserSaveGaveUp.has(filename) || keptSongs.has(filename)) return;
+    if (!localDownloads || !('caches' in window) || browserSaves.has(filename) || browserSaveGaveUp.has(filename) || keptSongs.has(filename)) return;
     const save = { abort: null, cancelled: false };
     browserSaves.set(filename, save);
     lastBrowserSave = lastBrowserSave.then(() => runBrowserSave(filename, save));
@@ -888,6 +890,18 @@ function cancelBrowserSave(filename) {
     if (!save) return;
     save.cancelled = true;
     if (save.abort) save.abort.abort();
+}
+
+// Downloads the songs this browser doesn't have yet
+function downloadSongs(songs) {
+    songs.filter(s => s.status === 'saving' || s.status === 'browser').forEach(saveInBrowser);
+    cacheSongsForOffline(songs);
+}
+
+function cancelAllBrowserSaves() {
+    const filenames = [...browserSaves.keys()];
+    filenames.forEach(cancelBrowserSave);
+    browserSaves.clear(); // So that they can start afresh if this is undone
 }
 
 async function runBrowserSave(filename, save) {
@@ -919,9 +933,9 @@ async function runBrowserSave(filename, save) {
         }
     }
 
-    browserSaves.delete(filename);
+    if (browserSaves.get(filename) === save) browserSaves.delete(filename);
     if (kept) keptSongs.add(filename);
-    else browserSaveGaveUp.add(filename);
+    else if (!save.cancelled) browserSaveGaveUp.add(filename);
     document.querySelectorAll(`.offline-sync-indicator[data-filename="${filename}"]`).forEach(el => { el.innerHTML = ''; });
     updateSyncIndicators();
     // The service worker left this song to us, so hand it over
@@ -975,7 +989,7 @@ async function retrySave(song) {
 // background so the library keeps working with no network at all.
 function cacheSongsForOffline(songs) {
     if (!('serviceWorker' in navigator) || !navigator.serviceWorker.controller) return;
-    if (!songs) return;
+    if (!songs || !localDownloads) return;
     // Songs still being saved are downloaded by saveInBrowser
     songs = songs.filter(s => (!s.status || s.status === 'ready') && !browserSaves.has(s.filename));
     if (songs.length === 0) return;
@@ -2004,7 +2018,7 @@ async function downloadURL(url, details = {}) {
             if (data.alreadyExists) {
                 showToast('Song already exists in library', 'info');
             } else {
-                showToast(data.song.status === 'browser' ? 'Added. Downloading to this browser' : 'Saved to your library', 'success');
+                showToast(data.song.status === 'browser' && localDownloads ? 'Added. Downloading to this browser' : 'Saved to your library', 'success');
                 addRecentDownload(data.song);
             }
             browserSaveGaveUp.delete(data.song.filename);

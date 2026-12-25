@@ -93,6 +93,15 @@ Set these the same way as the settings above, then restart. Keep the password an
 
 Only list usernames that already exist in `PRO_USERS` and `PRO_TESTERS`, or someone else could sign up with one. Songs already on the server stay there when Pro goes on sale or someone's Pro ends. When someone gets Pro, the server also copies the songs they only had in their browser. A payment lasts for its number of days and does not renew by itself. If a customer closes the page after paying, the server asks JazzCash for the result every 10 minutes for a day.
 
+## Settings
+
+Click your name at the bottom of the sidebar. Under **Advanced settings**:
+
+- **Local downloads** decides whether this browser downloads your songs, so they play offline. It applies to one browser.
+- **Cloud sync** decides whether the server keeps a copy of songs you save. It applies to your account. Your song list and playlists are on every device either way. When Pro is on sale, it needs Pro.
+
+Turning one off deletes nothing: songs already in the browser or on the server stay. Turning cloud sync on also copies the songs saved while it was off. With both off, saved songs are only listed, and play from YouTube.
+
 ## Run it without your own computer
 
 The `Dockerfile` packages eSound with Node, `yt-dlp` and `ffmpeg`, so it runs on any always-on machine that can run containers. Everything worth keeping (accounts, songs, login secret) lives in one folder, `/data`.
@@ -192,5 +201,5 @@ npm run scrape -- <youtube-url>
 ├── bin/esound           # Management CLI
 ├── setup-autostart.sh   # macOS launchd server setup
 ├── setup-tunnel.sh      # macOS launchd Cloudflare tunnel setup
-└── public/              # PWA frontend (index.html, app.js, pro.js, queue.js, styles.css, sw.js, manifest.json)
+└── public/              # PWA frontend (index.html, app.js, pro.js, settings.js, queue.js, styles.css, sw.js, manifest.json)
 ```
