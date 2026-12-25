@@ -44,7 +44,9 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
       const cache = await caches.open(SHELL_CACHE);
-      await cache.addAll(SHELL_ASSETS).catch((err) => {
+      // "reload" skips the browser's own cache, which may hold old files
+      const requests = SHELL_ASSETS.map((url) => new Request(url, { cache: 'reload' }));
+      await cache.addAll(requests).catch((err) => {
         console.warn('[sw] shell precache had an issue:', err);
       });
       self.skipWaiting();
@@ -74,11 +76,11 @@ async function localDownloadsOn() {
   return !await cache.match(LOCAL_DOWNLOADS_OFF);
 }
 
-async function networkFirst(request, cacheName) {
+async function networkFirst(request, cacheName, cacheUrl = request.url) {
   const cache = await caches.open(cacheName);
   // Build a cache key without the Authorization header so token changes
   // don't fragment the cache and cause offline misses.
-  const cacheKey = new Request(request.url, {
+  const cacheKey = new Request(cacheUrl, {
     method: request.method,
     headers: {}
   });
@@ -191,8 +193,12 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (sameOrigin && (request.mode === 'navigate' || SHELL_ASSETS.includes(url.pathname))) {
+    // Stored without the "?v=" that index.html adds, so that only the newest
+    // version of each file is kept
     event.respondWith(
-      networkFirst(request.mode === 'navigate' ? new Request('/index.html') : request, SHELL_CACHE)
+      request.mode === 'navigate'
+        ? networkFirst(new Request('/index.html'), SHELL_CACHE)
+        : networkFirst(request, SHELL_CACHE, url.pathname)
     );
     return;
   }

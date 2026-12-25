@@ -128,9 +128,25 @@ if (!fs.existsSync(downloadsDir)) {
   fs.mkdirSync(downloadsDir, { recursive: true });
 }
 
+const publicDir = path.join(__dirname, 'public');
+
+// Adds a version to the address of each script and stylesheet, which changes
+// with the file. Cloudflare tells browsers to keep these files for hours, so
+// after an update they would otherwise run the new page with old scripts.
+function renderIndex() {
+  const html = fs.readFileSync(path.join(publicDir, 'index.html'), 'utf8');
+  return html.replace(/(src|href)="([\w-]+\.(?:js|css))"/g, (match, attribute, file) => {
+    const hash = crypto.createHash('sha256').update(fs.readFileSync(path.join(publicDir, file))).digest('hex');
+    return `${attribute}="${file}?v=${hash.slice(0, 10)}"`;
+  });
+}
+
 // Middleware
 app.use(express.json());
-app.use(express.static(path.join(__dirname, 'public')));
+app.get(['/', '/index.html'], (req, res) => {
+  res.set('Cache-Control', 'no-cache').type('html').send(renderIndex());
+});
+app.use(express.static(publicDir));
 // A song the server has no copy of yet, straight from YouTube. It has its own
 // address because the two files differ: a player that is part-way through one
 // must not be handed pieces of the other.
