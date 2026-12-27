@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks on a connected emulator that the shrunk release build signs in to the
-# website, and asks YouTube for the songs of the library. The other tests use
+# website, plays, and asks YouTube for the songs of the library. The other tests use
 # the debug build. YouTube refuses audio to most data centers. Its refusal passes
 # too, because it shows that yt-dlp runs in this build.
 set -euo pipefail
@@ -35,6 +35,16 @@ adb shell input text listener
 tap 'resource-id="login-password"'
 adb shell input text secret123
 adb shell input keyevent KEYCODE_ENTER
+
+tap 'text="Uploaded"'
+playing=
+for _ in $(seq 20); do
+  adb shell dumpsys media_session | grep -A20 "package=$app" | grep -qE "state=(PLAYING|3)" && playing=yes && break
+  sleep 1
+done
+[ -n "$playing" ] || { echo "The release build didn't play" >&2; exit 1; }
+echo "The release build plays"
+
 for _ in $(seq 60); do
   if adb logcat -d -s AudioFinder | grep -qE "Found |not a bot|This video is unavailable"; then
     echo "The release build signed in, and asked YouTube for a song of the library"
