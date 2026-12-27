@@ -18,7 +18,14 @@ adb logcat -d > $out/debug.log
 adb pull /sdcard/Android/data/xyz.imbex.esound.debug/files/screenshots $out || true
 adb shell am force-stop xyz.imbex.esound.debug
 
+# A failed test can leave the screen off
+adb shell input keyevent KEYCODE_WAKEUP
+adb shell wm dismiss-keyguard
+
 bash test/release-smoke.sh "$1" || failed=1
 adb logcat -d > $out/release.log
-grep -hE "PhoneTest|AudioFinder|YtdlpUpdater|SongSaver|PlaybackService|AndroidRuntime" $out/*.log | cut -c1-600 | tail -150
+for log in $out/debug.log $out/release.log; do
+  echo "== $log"
+  grep -E "PhoneTest|AudioFinder|YtdlpUpdater|SongSaver|PlaybackService|E AndroidRuntime" $log | grep -v "	at " | cut -c1-400 | tail -80
+done
 exit $failed

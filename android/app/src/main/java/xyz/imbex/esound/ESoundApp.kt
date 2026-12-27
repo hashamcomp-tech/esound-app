@@ -16,7 +16,7 @@ import xyz.imbex.esound.youtube.YtdlpUpdater
 
 open class ESoundApp : Application() {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    val youTube = YouTubeMusic()
+    open val youTube = YouTubeMusic()
     val library by lazy { Library(this) }
     open val finder: AudioFinder by lazy { YtdlpAudioFinder(this, updater) }
     val audio by lazy { SongAudio(this, library, finder) }

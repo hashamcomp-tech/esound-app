@@ -17,15 +17,18 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.imbex.esound.ESoundApp
 import xyz.imbex.esound.MainActivity
+import xyz.imbex.esound.data.Song
 
 /** Plays the queue, also while the phone is locked or the app is swiped away. */
 @OptIn(UnstableApi::class)
@@ -37,6 +40,7 @@ class PlaybackService : MediaSessionService() {
     private var retried: String? = null
     private var skipped = 0
     private var extending: Job? = null
+    private var extendingAfter: String? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -99,22 +103,40 @@ class PlaybackService : MediaSessionService() {
 
     /** Adds similar songs before a queue that came from YouTube runs out. */
     private fun extendRadio() {
-        val last = player.takeIf { it.mediaItemCount > 0 }?.getMediaItemAt(player.mediaItemCount - 1) ?: return
+        val last = lastItem()?.takeIf { it.isRadio } ?: return
         val remaining = player.mediaItemCount - 1 - player.currentMediaItemIndex
-        if (!last.isRadio || remaining >= RADIO_MARGIN || extending?.isActive == true) return
+        if (remaining >= RADIO_MARGIN || (extendingAfter == last.mediaId && extending?.isActive == true)) return
+        // A search for an earlier queue is of no use to this one
+        extending?.cancel()
+        extendingAfter = last.mediaId
         extending = scope.launch {
-            val songs = try {
-                withContext(Dispatchers.IO) { app.youTube.upNext(last.mediaId) }
-            } catch (e: Exception) {
-                Log.w(TAG, "Found nothing to play after ${last.mediaId}", e)
-                return@launch
+            // A phone often loses its connection for a moment, which shouldn't end the music.
+            for (pause in RADIO_RETRY_MS) {
+                val songs = similarTo(last.mediaId)
+                if (lastItem()?.mediaId != last.mediaId) return@launch
+                val queued = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }.toSet()
+                val fresh = songs.filter { it.id !in queued }
+                if (fresh.isNotEmpty()) {
+                    val ended = player.playbackState == Player.STATE_ENDED && player.playWhenReady
+                    player.addMediaItems(fresh.map { it.toMediaItem(app.library, radio = true) })
+                    if (ended) player.seekToNextMediaItem()
+                    return@launch
+                }
+                delay(pause)
             }
-            // Something else was started meanwhile
-            if (player.mediaItemCount == 0 || player.getMediaItemAt(player.mediaItemCount - 1).mediaId != last.mediaId) return@launch
-            val queued = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }.toSet()
-            player.addMediaItems(songs.filter { it.id !in queued }.map { it.toMediaItem(app.library, radio = true) })
         }
     }
+
+    private suspend fun similarTo(id: String): List<Song> = try {
+        withContext(Dispatchers.IO) { app.youTube.upNext(id) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(TAG, "Found nothing to play after $id", e)
+        emptyList()
+    }
+
+    private fun lastItem() = if (player.mediaItemCount == 0) null else player.getMediaItemAt(player.mediaItemCount - 1)
 
     private fun isOnline() = getSystemService(ConnectivityManager::class.java).activeNetwork != null
 
@@ -131,6 +153,7 @@ class PlaybackService : MediaSessionService() {
     private companion object {
         const val TAG = "PlaybackService"
         const val RADIO_MARGIN = 2
+        val RADIO_RETRY_MS = longArrayOf(2_000, 5_000, 15_000, 30_000, 60_000, 60_000)
         const val MAX_SKIPS = 2
     }
 }

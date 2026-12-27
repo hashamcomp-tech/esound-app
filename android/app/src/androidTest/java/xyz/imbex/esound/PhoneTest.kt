@@ -56,6 +56,7 @@ class PhoneTest {
             // Plays
             val first = found.first()
             var started = System.currentTimeMillis()
+            app.failingLookups.set(2)
             device.wait(Until.findObject(By.text(first.title)), 15_000).click()
             waitFor("the first song", 180) { playing() == first.id && onMain { model.player.positionMs } > 2_000 }
             Log.i(TAG, "First song played after ${System.currentTimeMillis() - started} ms")
@@ -129,6 +130,8 @@ class PhoneTest {
         val end = System.currentTimeMillis() + seconds * 1000
         while (!done()) {
             if (System.currentTimeMillis() > end) {
+                Log.w(TAG, "Still waiting for $what")
+                device.executeShellCommand("dumpsys media_session").lines().filter { "state=" in it || "metadata" in it }.forEach { Log.w(TAG, it) }
                 picture("failed")
                 throw AssertionError("Waited $seconds s for $what")
             }

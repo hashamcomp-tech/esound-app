@@ -95,7 +95,7 @@ class YouTubeMusic(private val post: (endpoint: String, body: String) -> String 
             return if (parts.size in 2..3) parts.fold(0) { total, part -> total * 60 + part } else null
         }
 
-        private fun postToYouTube(endpoint: String, body: String): String {
+        internal fun postToYouTube(endpoint: String, body: String): String {
             val connection = URL("https://music.youtube.com/youtubei/v1/$endpoint?prettyPrint=false").openConnection() as HttpURLConnection
             try {
                 connection.connectTimeout = 15_000
