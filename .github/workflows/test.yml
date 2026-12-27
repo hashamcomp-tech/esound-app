@@ -13,6 +13,7 @@ jobs:
         node-version: [22, 24]
     steps:
       - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
@@ -86,3 +87,11 @@ jobs:
           test "$(sudo stat -c %a /opt/esound/.env)" = 600
           sudo grep -qx "TUNNEL_TOKEN=eyJ$(printf 'a%.0s' {1..80})" /opt/esound/.env
           curl -fsS --retry 10 --retry-all-errors http://127.0.0.1:3000/api/status
+      - name: Show the key for a home computer, the same one each time
+        run: |
+          key=$(sudo bash /opt/esound/setup-server.sh home)
+          test "${#key}" = 64
+          test "$(sudo bash /opt/esound/setup-server.sh home)" = "$key"
+          test "$(sudo docker exec esound-esound-1 stat -c '%a %U' /data/.home-key)" = '600 node'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/home/jobs)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" http://127.0.0.1:3000/api/home/jobs)" = 204

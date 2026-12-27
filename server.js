@@ -5,7 +5,9 @@ const os = require('os');
 const multer = require('multer');
 const config = require('./config');
 const { youtubedl } = config;
+const { execFile } = require('child_process');
 const { proxyAudio } = require('./stream-proxy');
+const { createHomeFetcher } = require('./home-fetch');
 const { createRecommender } = require('./recommendations');
 const { createSongSaver, cleanDetails, PLACEHOLDER_TITLE } = require('./song-saver');
 const YouTube = require('youtube-sr').default;
@@ -67,15 +69,22 @@ function getCachedStreamInfo(videoId) {
   if (!videoId) return null;
   const entry = streamUrlCache.get(videoId);
   if (!entry) return null;
-  if (Date.now() > entry.expiresAt) {
-    streamUrlCache.delete(videoId);
+  if (Date.now() > entry.expiresAt || (entry.data.file && !fs.existsSync(entry.data.file))) {
+    forgetStreamInfo(videoId);
     return null;
   }
   return entry.data;
 }
 
+function forgetStreamInfo(videoId) {
+  const file = streamUrlCache.get(videoId)?.data.file;
+  if (file) fs.rmSync(file, { force: true });
+  streamUrlCache.delete(videoId);
+}
+
 function setCachedStreamInfo(videoId, data) {
   if (!videoId) return;
+  if (streamUrlCache.get(videoId)?.data.file !== data.file) forgetStreamInfo(videoId);
   streamUrlCache.set(videoId, { data, expiresAt: Date.now() + STREAM_CACHE_TTL_MS });
 }
 
@@ -83,9 +92,16 @@ function setCachedStreamInfo(videoId, data) {
 setInterval(() => {
   const now = Date.now();
   for (const [videoId, entry] of streamUrlCache.entries()) {
-    if (now > entry.expiresAt) streamUrlCache.delete(videoId);
+    if (now > entry.expiresAt) forgetStreamInfo(videoId);
   }
 }, 30 * 60 * 1000).unref();
+
+// Audio a home computer fetched because YouTube blocked this server. Kept as
+// long as a stream link would be.
+const homeAudioDir = fs.mkdtempSync(path.join(os.tmpdir(), 'esound-from-home-'));
+process.on('exit', () => fs.rmSync(homeAudioDir, { recursive: true, force: true }));
+
+const home = createHomeFetcher({ keyFile: path.join(config.dataDir, '.home-key'), audioDir: homeAudioDir });
 
 // JWT secret. Use JWT_SECRET from the environment if set; otherwise generate a
 // random secret on first run and keep it in .jwt-secret (readable only by the
@@ -389,13 +405,32 @@ const saver = createSongSaver({
   db,
   downloadsDir,
   getDetails: async videoId => (await resolveStream(videoId)).info,
-  download: (videoId, output) => youtubedl(watchUrl(videoId), {
-    extractAudio: true,
-    audioFormat: 'mp3',
-    output,
-    ...config.ytdlpBaseOptions()
-  })
+  download: async (videoId, output) => {
+    let file = getCachedStreamInfo(videoId)?.file;
+    if (!file) {
+      try {
+        return await youtubedl(watchUrl(videoId), {
+          extractAudio: true,
+          audioFormat: 'mp3',
+          output,
+          ...config.ytdlpBaseOptions()
+        });
+      } catch (error) {
+        ({ file } = await fetchFromHome(videoId, error));
+      }
+    }
+    await convertToMp3(file, output.replace('%(ext)s', 'mp3'));
+  }
 });
+
+function convertToMp3(input, output) {
+  return new Promise((resolve, reject) => {
+    const args = ['-nostdin', '-v', 'error', '-y', '-i', input, '-vn', '-c:a', 'libmp3lame', '-q:a', '5', output];
+    execFile('ffmpeg', args, error => (error ? reject(error) : resolve()));
+  });
+}
+
+app.use('/api/home', home.router);
 
 app.post('/api/download', requireAuth, (req, res) => {
   const videoId = extractVideoId(req.body.url);
@@ -550,12 +585,17 @@ async function resolveStream(videoId, forceRefresh = false) {
 }
 
 async function lookUpStream(videoId) {
-  const raw = await youtubedl(watchUrl(videoId), {
-    dumpSingleJson: true,
-    // Phones play AAC (m4a) more reliably than YouTube's usual Opus in WebM
-    format: 'bestaudio[ext=m4a]/bestaudio[acodec!=none]/bestaudio/best',
-    ...config.ytdlpBaseOptions()
-  });
+  let raw;
+  try {
+    raw = await youtubedl(watchUrl(videoId), {
+      dumpSingleJson: true,
+      // Phones play AAC (m4a) more reliably than YouTube's usual Opus in WebM
+      format: 'bestaudio[ext=m4a]/bestaudio[acodec!=none]/bestaudio/best',
+      ...config.ytdlpBaseOptions()
+    });
+  } catch (error) {
+    return fetchFromHome(videoId, error);
+  }
 
   // Video here (vcodec other than "none") may pause when a phone locks
   console.log(`Streaming ${videoId}: format ${raw.format_id} (${raw.ext}, video ${raw.vcodec})`);
@@ -568,6 +608,18 @@ async function lookUpStream(videoId) {
     duration: raw.duration,
     thumbnail: raw.thumbnail
   };
+  setCachedStreamInfo(videoId, info);
+  return info;
+}
+
+// The second choice, once this server failed to get a song itself. Resolves to
+// info with a file in place of a sourceUrl. Throws the server's own error if no
+// home computer is set up.
+async function fetchFromHome(videoId, error) {
+  if (!home.enabled()) throw error;
+  console.log(`Asking the home computer for ${videoId}: ${String(error.message).split('\n').find(line => line.includes('ERROR')) || error.message}`);
+  const { file, type, ...details } = await home.fetchSong(videoId);
+  const info = { file, type, ...cleanDetails(details) };
   setCachedStreamInfo(videoId, info);
   return info;
 }
@@ -587,18 +639,33 @@ app.get('/api/stream-url', requireAuth, async (req, res) => {
   }
 });
 
+// Resolves to true once a response has been sent, or false if YouTube refused.
+function sendAudio(info, req, res) {
+  if (!info.file) return proxyAudio(info, req, res);
+  return new Promise((resolve, reject) => {
+    res.type(info.type);
+    res.sendFile(info.file, { cacheControl: false, headers: { 'Cache-Control': 'no-store' } }, error => {
+      if (error && !res.headersSent) reject(error);
+      else resolve(true); // Or the listener has gone
+    });
+  });
+}
+
 // Sends a video's audio from YouTube to the client.
 async function relayAudio(videoId, req, res) {
   try {
     const { info, cached } = await resolveStream(videoId);
-    const sent = await proxyAudio(info, req, res);
-    if (sent) return;
+    if (await sendAudio(info, req, res)) return;
     // YouTube refused the link. If it was a saved one, look up a new one.
     if (cached) {
       const fresh = await resolveStream(videoId, true);
-      if (await proxyAudio(fresh.info, req, res)) return;
+      if (await sendAudio(fresh.info, req, res)) return;
     }
-    streamUrlCache.delete(videoId);
+    forgetStreamInfo(videoId);
+    if (home.enabled()) {
+      const fetched = await fetchFromHome(videoId, new Error('YouTube refused to send the audio'));
+      if (await sendAudio(fetched, req, res)) return;
+    }
     res.status(502).json({ error: 'YouTube refused to send this audio' });
   } catch (error) {
     console.error('Stream error:', error);

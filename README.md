@@ -168,7 +168,19 @@ The archive holds password hashes, so delete it from both sides afterwards. Acco
 
 ### If YouTube blocks the server
 
-YouTube often refuses cloud servers with "Sign in to confirm you're not a bot". Songs already in the library keep playing, but previews and new downloads fail. Export a `cookies.txt` from a browser signed in to YouTube, put it in the data folder and restart. It expires from time to time and has to be replaced. Use a spare Google account, since YouTube can restrict accounts used this way.
+YouTube often refuses cloud servers with "Sign in to confirm you're not a bot". Songs already in the library keep playing, but previews and new downloads fail.
+
+A Mac at home can fetch those songs instead. The server still tries every song itself first and only asks the Mac when that fails. The Mac calls the server, so nothing at home is opened to the internet. Blocked songs need the Mac to be on, awake and logged in.
+
+```bash
+# On the server: shows a key. Keep it private.
+sudo bash setup-server.sh home
+
+# On the Mac, in its copy of eSound. Asks for the key.
+./setup-home.sh https://music.example.com
+```
+
+The Mac's log is `home-worker.log`. Without a Mac, you can export a `cookies.txt` from a browser signed in to YouTube, put it in the data folder and restart. It expires from time to time and has to be replaced. Use a spare Google account, since YouTube can restrict accounts used this way.
 
 ## CLI (`bin/esound`)
 

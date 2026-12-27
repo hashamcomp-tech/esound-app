@@ -13,3 +13,5 @@ esound.config.json
 test
 .tunnel-token
 .domain
+.home-key
+.home-worker.json*
