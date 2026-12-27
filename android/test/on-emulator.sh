@@ -21,7 +21,4 @@ adb shell am force-stop xyz.imbex.esound.debug
 bash test/release-smoke.sh "$1" || failed=1
 adb logcat -d > $out/release.log
 grep -hE "PhoneTest|AudioFinder|YtdlpUpdater|SongSaver|PlaybackService|AndroidRuntime" $out/*.log | cut -c1-600 | tail -150
-# TEMPORARY: screenshots in the log
-sudo apt-get install -y -qq webp > /dev/null 2>&1
-for f in $out/screenshots/*.png; do cwebp -quiet -resize 420 0 -q 60 "$f" -o /tmp/s.webp && echo "SHOT $(basename "$f" .png) $(base64 -w0 /tmp/s.webp)"; done
 exit $failed
