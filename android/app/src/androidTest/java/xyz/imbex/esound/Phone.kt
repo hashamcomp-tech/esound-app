@@ -32,7 +32,7 @@ class Phone {
     }
 
     fun signIn(name: String) {
-        waitForPage("the website", 60, "document.getElementById('login-btn')")
+        waitForPage("the website", 60, "document.readyState === 'complete' && document.getElementById('login-btn')")
         page(
             """document.getElementById('login-username').value = '$name';
             document.getElementById('login-password').value = 'secret123';
