@@ -54,3 +54,35 @@ jobs:
           curl -fsS --retry 20 --retry-delay 1 --retry-all-errors http://localhost:3001/api/status
           curl -fsS -H 'Content-Type: application/json' \
             -d '{"username":"admin","password":"ci-only-password"}' http://localhost:3001/api/auth/login > /dev/null
+
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up a server from this commit
+        run: |
+          git checkout -B main
+          sudo git config --global --add safe.directory '*'
+          sudo ESOUND_REPO="$PWD" bash setup-server.sh
+          curl -fsS http://127.0.0.1:3000/api/status
+          test "$(sudo docker port esound-esound-1 3000)" = 127.0.0.1:3000
+          systemctl is-active esound-update.timer
+      - name: Run the nightly update
+        run: |
+          sudo systemctl start esound-update.service || { sudo journalctl -u esound-update.service --no-pager | tail -50; exit 1; }
+          curl -fsS http://127.0.0.1:3000/api/status
+      - name: Go back when the new version doesn't start
+        run: |
+          before=$(sudo docker image inspect -f '{{.Id}}' esound)
+          echo 'process.exit(1);' > server.js
+          git -c user.name=ci -c user.email=ci@example.com commit -qam 'Broken version'
+          ! sudo bash /opt/esound/setup-server.sh update
+          curl -fsS http://127.0.0.1:3000/api/status
+          test "$(sudo docker image inspect -f '{{.Id}}' esound)" = "$before"
+      - name: Refuse something that isn't a tunnel token, and keep a real one private
+        run: |
+          ! echo nonsense | sudo bash /opt/esound/setup-server.sh tunnel
+          echo "cloudflared service install eyJ$(printf 'a%.0s' {1..80})" | sudo bash /opt/esound/setup-server.sh tunnel
+          test "$(sudo stat -c %a /opt/esound/.env)" = 600
+          sudo grep -qx "TUNNEL_TOKEN=eyJ$(printf 'a%.0s' {1..80})" /opt/esound/.env
+          curl -fsS --retry 10 --retry-all-errors http://127.0.0.1:3000/api/status
