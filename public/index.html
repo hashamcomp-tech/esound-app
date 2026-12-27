@@ -13,6 +13,7 @@
     <script src="app.js" defer></script>
     <script src="pro.js" defer></script>
     <script src="settings.js" defer></script>
+    <script src="history.js" defer></script>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22currentColor%22 stroke-width=%222%22><path d=%22M9 18V5l12-2v13%22/><circle cx=%226%22 cy=%2218%22 r=%223%22/><circle cx=%2218%22 cy=%2216%22 r=%223%22/></svg>">
 
     <!-- PWA -->
@@ -200,6 +201,10 @@
                         </div>
                     </div>
                 </div>
+                <section id="search-history" class="search-history hidden">
+                    <h2>Recently played</h2>
+                    <div id="search-history-list" class="song-list no-fade"></div>
+                </section>
                 <div id="search-loading" class="loading-indicator hidden">
                     <div class="spinner"></div>
                 </div>

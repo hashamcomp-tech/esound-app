@@ -87,6 +87,20 @@ async function initialize() {
     )
   `);
 
+  // Songs played from a search in Discover. played_at is in milliseconds.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS search_plays (
+      user_id TEXT NOT NULL,
+      video_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      artist TEXT,
+      duration REAL DEFAULT 0,
+      thumbnail TEXT,
+      played_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, video_id)
+    )
+  `);
+
   // Playlists
   db.exec(`
     CREATE TABLE IF NOT EXISTS playlists (
@@ -318,6 +332,30 @@ function _migrateToAdmin(adminId) {
   run('UPDATE songs SET user_id = ? WHERE user_id IS NULL', [adminId]);
 }
 
+// ─── Search history functions ─────────────────────────────────────────────────
+
+const MAX_SEARCH_PLAYS = 20;
+
+function getSearchPlays(userId) {
+  return all('SELECT * FROM search_plays WHERE user_id = ? ORDER BY played_at DESC, rowid DESC', [userId]);
+}
+
+// Puts a song at the top of the user's list, and drops the oldest past the limit.
+function addSearchPlay({ user_id, video_id, title, artist, duration, thumbnail, played_at }) {
+  db.transaction(() => {
+    run(
+      `INSERT OR REPLACE INTO search_plays (user_id, video_id, title, artist, duration, thumbnail, played_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [user_id, video_id, title, artist || null, duration || 0, thumbnail || null, played_at]
+    );
+    getSearchPlays(user_id).slice(MAX_SEARCH_PLAYS).forEach(play => deleteSearchPlay(play.video_id, user_id));
+  })();
+}
+
+function deleteSearchPlay(videoId, userId) {
+  run('DELETE FROM search_plays WHERE video_id = ? AND user_id = ?', [videoId, userId]);
+}
+
 // ─── Playlist functions ─────────────────────────────────────────────────
 
 function createPlaylist({ id, user_id, name }) {
@@ -393,6 +431,10 @@ module.exports = {
   getPendingPayments,
   countPaymentsSince,
   settlePayment,
+  // search history
+  getSearchPlays,
+  addSearchPlay,
+  deleteSearchPlay,
   // migration
   _migrateToAdmin,
   // playlists

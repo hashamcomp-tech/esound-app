@@ -140,6 +140,7 @@ function logout() {
     state.forYou.userId = null;
     clearPro();
     clearSettings();
+    clearSearchHistory();
 }
 
 function showApp(user) {
@@ -151,6 +152,7 @@ function showApp(user) {
     document.getElementById('user-avatar').textContent = user.username[0];
     refreshForYouIfStale();
     loadPro();
+    loadSearchHistory();
 }
 
 async function checkAuth() {
@@ -195,6 +197,7 @@ const state = {
     loading: false,        // Playing silence while a YouTube song is being looked up
     failedInARow: 0,       // YouTube songs skipped since one last played
     searchResults: [],     // Discover results, played if there is no recommendation
+    searchOpen: false,     // Whether Discover shows a search rather than the songs played before
     currentBlobUrl: null,
     retry: { attempts: 0, position: 0, failedAt: 0, timer: null },
     playerVisible: false,
@@ -710,6 +713,7 @@ function switchView(viewName) {
     }
 
     refreshForYouIfStale();
+    if (viewName === 'search') loadSearchHistory(); // Another device may have added to it
 }
 
 function openMobileSidebar() {
@@ -1290,6 +1294,7 @@ function onPlaying() {
     state.isPlaying = true;
     releaseLockScreen();
     state.failedInARow = 0;
+    recordSearchPlay(state.currentSong);
     sendSyncMessage('PAUSE_SYNC');
     updatePlayButtonUI();
     updatePlayerUI();
@@ -1762,7 +1767,7 @@ function updateLibraryPlayingState() {
     if (!state.currentSong) return;
     
     // Add to current
-    const currentEl = document.querySelector(`#song-list .song-item[data-song-id="${CSS.escape(state.currentSong.id)}"]`);
+    const currentEl = document.querySelector(`:is(#song-list, #search-history-list) .song-item[data-song-id="${CSS.escape(state.currentSong.id)}"]`);
     if (currentEl) {
         currentEl.classList.add('active');
         if (state.isPlaying) {
@@ -1798,6 +1803,8 @@ async function performYTSearch() {
     
     const source = state.searchSource || 'ytmusic';
 
+    state.searchOpen = true;
+    renderSearchHistory();
     DOM.search.loading.classList.remove('hidden');
     DOM.search.results.innerHTML = '';
     
@@ -1805,6 +1812,7 @@ async function performYTSearch() {
         const res = await authFetch(`/api/search?q=${encodeURIComponent(query)}&source=${source}`);
         if (!res || !res.ok) throw new Error('Search failed');
         const data = await res.json();
+        if (!state.searchOpen) return; // The search box was emptied meanwhile
         
         if (!data.results || data.results.length === 0) {
             renderEmptyState(DOM.search.results, `No results found on ${source === 'ytmusic' ? 'YouTube Music' : 'YouTube'}.`);
@@ -1813,12 +1821,12 @@ async function performYTSearch() {
         
         state.searchResults = data.results;
         data.results.forEach(item => {
-            const play = () => playFrom('discover', [toPreviewSong(item)], 0);
-            DOM.search.results.appendChild(createTrackCard(item, play));
+            DOM.search.results.appendChild(createTrackCard(item, () => playFromSearch(item)));
         });
         
     } catch (err) {
         console.error(err);
+        if (!state.searchOpen) return;
         showToast('Search error', 'error');
         renderEmptyState(DOM.search.results, 'An error occurred while searching.');
     } finally {

@@ -55,7 +55,14 @@ beforeEach(() => {
   fs.writeFileSync(file('.home-key'), `${KEY}\n`);
   for (const name of ['open', 'home-fail', 'server.log', 'home.log']) fs.rmSync(file(name), { force: true });
 });
-afterEach(() => worker?.kill());
+afterEach(async () => {
+  if (!worker) return;
+  // Wait until it is gone, or it could still take the next test's song and lose it
+  const gone = new Promise(resolve => worker.once('exit', resolve));
+  worker.kill();
+  await gone;
+  worker = null;
+});
 after(() => {
   server.closeAllConnections();
   server.close();

@@ -539,6 +539,34 @@ app.get('/api/search', requireAuth, async (req, res) => {
   }
 });
 
+// Songs the user played from a search, in the same shape as search results.
+function sendSearchHistory(req, res) {
+  const items = db.getSearchPlays(req.user.id).map(play => ({
+    id: play.video_id,
+    title: play.title,
+    channel: play.artist || 'YouTube',
+    durationSeconds: play.duration,
+    thumbnail: play.thumbnail
+  }));
+  res.json({ items });
+}
+
+app.get('/api/search-history', requireAuth, sendSearchHistory);
+
+app.post('/api/search-history', requireAuth, (req, res) => {
+  const { videoId } = req.body;
+  const details = cleanDetails(req.body);
+  if (!/^[\w-]{11}$/.test(String(videoId || ''))) return res.status(400).json({ error: 'Invalid video ID' });
+  if (!details.title) return res.status(400).json({ error: 'Title required' });
+  db.addSearchPlay({ ...details, user_id: req.user.id, video_id: String(videoId), played_at: Date.now() });
+  sendSearchHistory(req, res);
+});
+
+app.delete('/api/search-history/:videoId', requireAuth, (req, res) => {
+  db.deleteSearchPlay(req.params.videoId, req.user.id);
+  sendSearchHistory(req, res);
+});
+
 const { recommend, upNext } = createRecommender({
   getUpNexts: async (videoId) => {
     await ensureYtmusic();
