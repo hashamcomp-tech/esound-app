@@ -128,6 +128,7 @@ class Site(private val app: ESoundApp, private val address: String) {
     }
 
     private fun receive(message: JSONObject) {
+        Log.i(TAG, "The page asks: ${message.getString("type")}")
         when (message.getString("type")) {
             "hello" -> {
                 sendKept()

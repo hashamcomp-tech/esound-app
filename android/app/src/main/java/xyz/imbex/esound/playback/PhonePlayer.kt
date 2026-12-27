@@ -217,6 +217,11 @@ class PhonePlayer(
             onChange()
         }
 
+        // A phone can stop the music by itself, so its log should tell why
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            Log.i(TAG, "${if (playWhenReady) "Playing" else "Paused"}, reason $reason")
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState != Player.STATE_READY) return
             retried = null
