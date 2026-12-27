@@ -4,7 +4,7 @@
  *  - App shell (html/css/js/manifest/icons): network-first, cache fallback
  *  - /api/* (GET, except the ones below): network-first, cache fallback
  *  - /api/search, /api/recommendations, /api/up-next, /api/stream-url: network-only (require live YouTube access), fallback to offline json
- *  - /api/pro, /api/settings, /api/payments/*: network-only (an old answer would be wrong)
+ *  - /api/pro, /api/settings, /api/search-history, /api/payments/*: network-only (an old answer would be wrong)
  *  - /api/stream/*: not handled here (live preview audio, never cached)
  *  - /audio/live/*: not handled here (songs the server is still saving; app.js keeps them)
  *  - /audio/*: cache-first, so downloaded songs play with no network at all.
@@ -30,6 +30,7 @@ const SHELL_ASSETS = [
   '/app.js',
   '/pro.js',
   '/settings.js',
+  '/history.js',
   '/styles.css',
   '/manifest.json',
   '/icon-192.png',
@@ -180,7 +181,7 @@ self.addEventListener('fetch', (event) => {
   if (sameOrigin && url.pathname.startsWith('/api/stream/')) return;
 
   if (sameOrigin && url.pathname.startsWith('/api/')) {
-    if (['/api/search', '/api/recommendations', '/api/up-next', '/api/stream-url', '/api/pro', '/api/settings'].includes(url.pathname) || url.pathname.startsWith('/api/payments/')) {
+    if (['/api/search', '/api/recommendations', '/api/up-next', '/api/stream-url', '/api/pro', '/api/settings', '/api/search-history'].includes(url.pathname) || url.pathname.startsWith('/api/payments/')) {
       event.respondWith(
         fetch(request).catch(() => jsonOffline('You are offline'))
       );

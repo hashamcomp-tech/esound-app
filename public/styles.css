@@ -817,6 +817,9 @@ body {
   border: 1px solid rgba(251, 113, 133, 0.2);
 }
 
+.search-history.hidden { display: none; }
+
+.search-history h2,
 .recent-downloads-section h3 {
   font-size: 1rem;
   font-weight: 500;

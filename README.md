@@ -4,7 +4,7 @@ A self-hosted personal music player and YouTube audio scraper built with Node.js
 
 ## Features
 
-- **Search & Stream:** Search YouTube and YouTube Music and stream audio on demand.
+- **Search & Stream:** Search YouTube and YouTube Music and stream audio on demand. Discover lists the last 20 songs you played from a search, to play them again with one tap.
 - **For You:** Recommendations based on the songs you've saved, refreshed every 30 minutes while the page is open, plus a box to add a track by link or search. No YouTube login needed.
 - **Download & Library:** Save tracks locally via `yt-dlp` into `downloads/` with metadata stored in SQLite (`esound.db`). A saved song is in the library at once: the browser downloads it while it arrives from YouTube, and the server makes its own copy in the background.
 - **Playlists & Library Search:** Create and manage playlists, and filter/sort your library.
@@ -227,5 +227,5 @@ npm run scrape -- <youtube-url>
 ├── bin/esound           # Management CLI
 ├── setup-autostart.sh   # macOS launchd server setup
 ├── setup-tunnel.sh      # macOS launchd Cloudflare tunnel setup
-└── public/              # PWA frontend (index.html, app.js, pro.js, settings.js, queue.js, styles.css, sw.js, manifest.json)
+└── public/              # PWA frontend (index.html, app.js, pro.js, settings.js, history.js, queue.js, styles.css, sw.js, manifest.json)
 ```
