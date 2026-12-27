@@ -6,6 +6,9 @@ out=build/phone-test
 mkdir -p $out
 adb logcat -c
 failed=0
+# A slow emulator shows "Pixel Launcher isn't responding" over the app.
+adb shell settings put global hide_error_dialogs 1
+adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS > /dev/null
 
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk

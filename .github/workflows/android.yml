@@ -21,6 +21,9 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          # The app lives on a branch, which has no cache of main's to use
+          cache-read-only: false
       - name: Unit tests and lint
         run: ./gradlew :app:testDebugUnitTest :app:lintDebug
       - name: Build

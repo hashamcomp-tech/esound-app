@@ -56,7 +56,7 @@ class PhoneTest {
             // Plays
             val first = found.first()
             var started = System.currentTimeMillis()
-            device.wait(Until.findObject(By.text(first.title)), 5_000).click()
+            device.wait(Until.findObject(By.text(first.title)), 15_000).click()
             waitFor("the first song", 180) { playing() == first.id && onMain { model.player.positionMs } > 2_000 }
             Log.i(TAG, "First song played after ${System.currentTimeMillis() - started} ms")
             picture("playing")
