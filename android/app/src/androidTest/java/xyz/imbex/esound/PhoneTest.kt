@@ -1,145 +1,139 @@
 package xyz.imbex.esound
 
-import android.util.Log
+import android.content.ContentValues
+import android.content.Intent
+import android.database.sqlite.SQLiteDatabase
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
-import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import java.io.File
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import xyz.imbex.esound.data.SaveState
-import xyz.imbex.esound.ui.AppViewModel
-import xyz.imbex.esound.ui.Loadable
-import xyz.imbex.esound.ui.Tab
-import androidx.lifecycle.ViewModelProvider
 
 /**
- * Uses the app like a person would. Search and recommendations are the real
- * ones, so this needs the internet. The audio is a recording from [TestApp],
- * because YouTube refuses audio to computers in data centers.
+ * Uses the app like a person would, with the website of this repository. The
+ * account "listener" already has the song "Uploaded" on that server.
  */
 @RunWith(AndroidJUnit4::class)
 class PhoneTest {
-    private val instrumentation = InstrumentationRegistry.getInstrumentation()
-    private val app = instrumentation.targetContext.applicationContext as TestApp
-    private val device = UiDevice.getInstance(instrumentation)
-    private val pictures = File(app.getExternalFilesDir(null), "screenshots").apply { mkdirs() }
+    private val phone = Phone()
+    private val app = phone.app
+    private val device = phone.device
 
     @Test
-    fun findsPlaysAndSavesSongsOnThePhoneItself() {
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            lateinit var model: AppViewModel
-            scenario.onActivity { model = ViewModelProvider(it)[AppViewModel::class.java] }
-            fun <T> onMain(block: () -> T): T {
-                var result: T? = null
-                instrumentation.runOnMainSync { result = block() }
-                @Suppress("UNCHECKED_CAST")
-                return result as T
-            }
-            fun playing() = onMain { model.player.state.song?.id.takeIf { model.player.state.isPlaying } }
+    fun usesTheAccountAndPlaysOnThePhone() {
+        fillOldLibrary()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            phone.waitForPage("the website", 60, "document.getElementById('login-btn')")
+            phone.picture("sign-in")
+            phone.page(
+                """document.getElementById('login-username').value = 'listener';
+                document.getElementById('login-password').value = 'secret123';
+                document.getElementById('login-btn').click()""",
+            )
 
-            picture("library-empty")
-            onMain { model.tab = Tab.DISCOVER; model.search("daft punk one more time") }
-            waitFor("search results", 30) { onMain { model.results is Loadable.Loaded } }
-            @Suppress("UNCHECKED_CAST")
-            val found = (onMain { model.results } as Loadable.Loaded<List<xyz.imbex.esound.data.Song>>).value
-            assertTrue(found.isNotEmpty())
-            picture("discover")
+            // The songs of version 1 join those of the account, and all get kept on the phone
+            phone.waitForPage("the whole library", 60, "state.songs.map(s => s.title).join() === 'Old two,Old one,Uploaded'")
+            phone.waitForPage("the old playlist", 20, "state.playlists.some(p => p.name === 'Road trip' && p.song_count === 1)")
+            phone.waitForPage("the kept songs", 60, "keptSongs.size === 3")
+            assertFalse("The file of the old app was not used", ONE in app.lookedUp)
+            assertTrue(TWO in app.lookedUp)
+            assertFalse(app.getDatabasePath("library.db").exists())
+            phone.picture("library")
 
-            // Plays
-            val first = found.first()
-            var started = System.currentTimeMillis()
-            app.failingLookups.set(2)
-            device.wait(Until.findObject(By.text(first.title)), 15_000).click()
-            waitFor("the first song", 180) { playing() == first.id && onMain { model.player.positionMs } > 2_000 }
-            Log.i(TAG, "First song played after ${System.currentTimeMillis() - started} ms")
-            picture("playing")
+            device.wait(Until.findObject(By.text("Old two")), 15_000).click()
+            phone.waitForSong("Old two")
+            phone.picture("playing")
 
-            // Goes on to another song while the screen is off
+            // Goes on with the screen off, more than once
             device.sleep()
-            started = System.currentTimeMillis()
-            onMain { model.player.seekTo(55_000) }
-            waitFor("the next song with the screen off", 180) { playing().let { it != null && it != first.id } }
-            Log.i(TAG, "Next song played ${System.currentTimeMillis() - started} ms after 5 s before the end")
+            phone.page("seekTo(57)")
+            phone.waitForSong("Old one", "the next song with the screen off")
+            phone.page("seekTo(57)")
+            phone.waitForSong("Uploaded", "one more song with the screen off")
+
+            // Buttons of the lock screen and of headphones
+            phone.page("seekTo(0)") // Later in a song this button starts it over
+            phone.shell("cmd media_session dispatch previous")
+            phone.waitForSong("Old one", "the previous song from the lock screen")
+            phone.shell("cmd media_session dispatch pause")
+            phone.waitForPage("a pause from the lock screen", 10, "!state.isPlaying")
+            phone.shell("cmd media_session dispatch play")
+            phone.waitForSong("Old one", "the song after the pause")
+            phone.shell("cmd media_session dispatch next")
+            phone.waitForSong("Uploaded", "the next song from the lock screen")
             device.wakeUp()
-            device.executeShellCommand("wm dismiss-keyguard")
-            onMain { model.tab = Tab.FOR_YOU }
-            waitFor("recommendations", 60) { onMain { model.forYou is Loadable.Loaded } }
-            picture("for-you")
-            val open = device.wait(Until.findObject(By.desc("Next song")), 5_000)
-            assertNotNull(open)
-            device.click(device.displayWidth / 3, open.visibleCenter.y)
-            device.wait(Until.findObject(By.desc("Close player")), 5_000)
-            picture("player")
+            phone.shell("wm dismiss-keyguard")
+            phone.page("openFullscreenPlayer()")
+            phone.picture("player")
             device.pressBack()
+            phone.waitForPage("Back to close the player", 5, "DOM.fsPlayer.overlay.classList.contains('hidden')")
 
-            // Goes on to the next song when one can't be played
-            val broken = found[2]
-            app.broken = broken.id
-            onMain { model.player.play(listOf(broken, first), 0) }
-            waitFor("the song after a broken one", 30) { playing() == first.id }
-
-            // Saves, and plays the saved song without internet
-            val second = found[1]
-            started = System.currentTimeMillis()
-            onMain { model.save(second) }
-            waitFor("the saved song", 180) { app.library.content.value?.find(second.id)?.state == SaveState.SAVED }
-            Log.i(TAG, "Saved in ${System.currentTimeMillis() - started} ms, ${app.library.audioFile(second.id).length()} bytes")
-            onMain { model.createPlaylist("Road trip", second); model.tab = Tab.LIBRARY }
-            waitFor("the playlist", 10) { app.library.content.value?.playlists?.singleOrNull()?.songs?.size == 1 }
-            picture("library")
-            device.executeShellCommand("svc wifi disable")
-            device.executeShellCommand("svc data disable")
-            try {
-                onMain { model.player.play(listOf(second), 0) }
-                waitFor("the saved song offline", 20) { playing() == second.id && onMain { model.player.positionMs } > 2_000 }
-                onMain { model.player.seekTo(30_000) }
-                waitFor("a jump in the saved song", 20) { playing() == second.id && onMain { model.player.positionMs } > 31_000 }
-            } finally {
-                device.executeShellCommand("svc wifi enable")
-                device.executeShellCommand("svc data enable")
+            // YouTube songs that aren't saved, one of which can't be played
+            app.broken = "ccccccccccc"
+            phone.page(
+                """playFrom('foryou', [['bbbbbbbbbbb', 'Found one'], ['ccccccccccc', 'Broken'], ['ddddddddddd', 'Found two'], ['eeeeeeeeeee', 'Found three']]
+                .map(([id, title]) => toPreviewSong({ id, title, durationSeconds: 60 })), 0)""",
+            )
+            phone.waitForSong("Found one")
+            phone.page("seekTo(57)")
+            phone.waitForSong("Found two", "the song after a broken one", 60)
+            for (view in listOf("foryou", "search", "download", "settings")) {
+                phone.page("switchView('$view')")
+                phone.picture(view)
             }
+        }
 
-            // Tries a save that failed again
-            onMain { model.save(broken) }
-            waitFor("the failed save", 30) { app.library.content.value?.find(broken.id)?.state == SaveState.FAILED }
-            app.broken = null
-            onMain { model.save(broken) }
-            waitFor("the second try", 60) { app.library.content.value?.find(broken.id)?.state == SaveState.SAVED }
+        // The screen is gone, and the music goes on
+        phone.page("seekTo(57)")
+        phone.waitForSong("Found three", "the next song without a screen")
+        ActivityScenario.launch(MainActivity::class.java).use {
+            phone.waitForPage("the same page again", 10, "state.isPlaying && state.currentSong.title === 'Found three'")
+            phone.page("deleteSong(state.songs.find(s => s.title === 'Old two').id)")
+            phone.waitForPage("the deleted song to go", 10, "state.songs.length === 2")
+            phone.waitFor("its file to go", 5) { !app.songs.audioFile(TWO).exists() }
+        }
 
-            runBlocking { app.library.remove(second.id) }
-            assertEquals(false, app.library.audioFile(second.id).exists())
-            assertEquals(0, app.library.content.value!!.playlists.single().songs.size)
+        // A link shared from the YouTube app
+        val share = Intent(app, MainActivity::class.java).setAction(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "Listen: https://youtu.be/fffffffffff?si=1")
+        ActivityScenario.launch<MainActivity>(share).use {
+            phone.waitForPage("the shared song", 20, "state.songs.some(s => s.youtube_id === 'fffffffffff')")
+            phone.waitFor("its file", 30) { app.songs.audioFile("fffffffffff").exists() }
+            assertEquals(app.recording.size.toLong(), app.songs.audioFile("fffffffffff").length())
         }
     }
 
-    private fun picture(name: String) {
-        // Lets animations and covers finish
-        Thread.sleep(2_000)
-        device.takeScreenshot(File(pictures, "$name.png"))
-    }
-
-    private fun waitFor(what: String, seconds: Int, done: () -> Boolean) {
-        val end = System.currentTimeMillis() + seconds * 1000
-        while (!done()) {
-            if (System.currentTimeMillis() > end) {
-                Log.w(TAG, "Still waiting for $what")
-                device.executeShellCommand("dumpsys media_session").lines().filter { "state=" in it || "metadata" in it }.forEach { Log.w(TAG, it) }
-                picture("failed")
-                throw AssertionError("Waited $seconds s for $what")
+    /** What version 1 of the app left on the phone: two songs, one of them with its audio. */
+    private fun fillOldLibrary() {
+        val file = app.getDatabasePath("library.db").apply { parentFile!!.mkdirs() }
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+            val song = "id TEXT PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL, duration INTEGER NOT NULL, thumbnail TEXT"
+            db.execSQL("CREATE TABLE songs ($song, state TEXT NOT NULL, added_at INTEGER NOT NULL)")
+            db.execSQL("CREATE TABLE recent ($song, played_at INTEGER NOT NULL)")
+            db.execSQL("CREATE TABLE playlists (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)")
+            db.execSQL("CREATE TABLE playlist_songs (playlist_id INTEGER NOT NULL, song_id TEXT NOT NULL, UNIQUE (playlist_id, song_id))")
+            for ((index, id) in listOf(ONE, TWO).withIndex()) {
+                val values = ContentValues().apply {
+                    put("id", id)
+                    put("title", if (id == ONE) "Old one" else "Old two")
+                    put("artist", "Someone")
+                    put("duration", 60)
+                }
+                db.insertOrThrow("recent", null, ContentValues(values).apply { put("played_at", index) })
+                db.insertOrThrow("songs", null, values.apply { put("state", "SAVED"); put("added_at", index) })
             }
-            Thread.sleep(200)
+            db.execSQL("INSERT INTO playlists (name) VALUES ('Road trip')")
+            db.execSQL("INSERT INTO playlist_songs VALUES (1, '$TWO')")
         }
+        File(app.filesDir, "songs").apply { mkdirs() }.resolve("$ONE.audio").writeBytes(app.recording)
     }
 
     private companion object {
-        const val TAG = "PhoneTest"
+        const val ONE = "aaaaaaaaaaa"
+        const val TWO = "zzzzzzzzzzz"
     }
 }

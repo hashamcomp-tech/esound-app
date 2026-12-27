@@ -6,29 +6,28 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import xyz.imbex.esound.data.Library
+import xyz.imbex.esound.data.OldLibrary
+import xyz.imbex.esound.data.Songs
 import xyz.imbex.esound.playback.SongAudio
-import xyz.imbex.esound.playback.SongSaver
+import xyz.imbex.esound.site.Site
 import xyz.imbex.esound.youtube.AudioFinder
-import xyz.imbex.esound.youtube.YouTubeMusic
 import xyz.imbex.esound.youtube.YtdlpAudioFinder
 import xyz.imbex.esound.youtube.YtdlpUpdater
 
 open class ESoundApp : Application() {
+    /** The eSound website. */
+    open val address = BuildConfig.WEBSITE
+
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    open val youTube = YouTubeMusic()
-    val library by lazy { Library(this) }
-    open val finder: AudioFinder by lazy { YtdlpAudioFinder(this, updater) }
-    val audio by lazy { SongAudio(this, library, finder) }
-    val saver by lazy { SongSaver(scope, library, audio) }
     val updater by lazy { YtdlpUpdater(this) }
+    open val finder: AudioFinder by lazy { YtdlpAudioFinder(this, updater) }
+    val songs by lazy { Songs(this) }
+    val oldLibrary by lazy { OldLibrary(this) }
+    val audio by lazy { SongAudio(this, address, songs, finder) }
+    val site by lazy { Site(this, address) }
 
     override fun onCreate() {
         super.onCreate()
-        scope.launch {
-            library.load()
-            saver.resume()
-        }
         // Get yt-dlp ready before the first song is asked for.
         scope.launch(Dispatchers.IO) {
             try {

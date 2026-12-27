@@ -5,8 +5,8 @@ import android.content.Context
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.AndroidJUnitRunner
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -14,7 +14,6 @@ import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
 import xyz.imbex.esound.youtube.AudioFinder
 import xyz.imbex.esound.youtube.AudioLocation
-import xyz.imbex.esound.youtube.YouTubeMusic
 
 @Suppress("unused") // Named in build.gradle.kts
 class TestRunner : AndroidJUnitRunner() {
@@ -22,20 +21,20 @@ class TestRunner : AndroidJUnitRunner() {
         super.newApplication(loader, TestApp::class.java.name, context)
 }
 
-/** The app with a one-minute test recording for every song, served the way YouTube serves audio. */
+/**
+ * The app with the website from this repository, which test/on-emulator.sh
+ * starts, and a one-minute test recording for every YouTube song.
+ */
 class TestApp : ESoundApp() {
+    override val address = BuildConfig.TEST_WEBSITE
+
     /** The id of a song whose audio can't be found. */
     @Volatile var broken: String? = null
 
-    /** How many of the next lookups of similar songs fail, as they do on a bad connection. */
-    val failingLookups = AtomicInteger()
+    /** The songs that were looked up on YouTube. */
+    val lookedUp: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
-    override val youTube = YouTubeMusic { endpoint, body ->
-        if (endpoint == "next" && failingLookups.getAndUpdate { maxOf(it - 1, 0) } > 0) throw IOException("Broken for the test")
-        YouTubeMusic.postToYouTube(endpoint, body)
-    }
-
-    private val recording by lazy { InstrumentationRegistry.getInstrumentation().context.assets.open("song.m4a").use { it.readBytes() } }
+    val recording by lazy { InstrumentationRegistry.getInstrumentation().context.assets.open("song.m4a").use { it.readBytes() } }
 
     private val server by lazy {
         MockWebServer().apply {
@@ -48,6 +47,7 @@ class TestApp : ESoundApp() {
 
     override val finder = object : AudioFinder {
         override fun find(id: String, format: String?): AudioLocation {
+            lookedUp += id
             if (id == broken) throw IOException("Broken for the test")
             return AudioLocation(server.url("/$id").toString(), emptyMap(), "140", recording.size.toLong(), Long.MAX_VALUE)
         }

@@ -5,7 +5,6 @@ import java.util.Properties
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
-    alias(libs.plugins.kotlin.compose)
 }
 
 // The yt-dlp that ships inside the app. The app updates its own copy later, so
@@ -43,6 +42,12 @@ val signing = Properties().apply {
     if (file.exists()) file.inputStream().use { load(it) }
 }
 
+// The eSound website. Its files in ../public and phone.js have to fit together.
+val website = "https://music.imbex.xyz"
+
+// The tests run the website on the computer that runs the emulator.
+val testWebsite = "http://localhost:3123"
+
 // -PemulatorRelease makes a release build that runs on an emulator, for tests.
 val emulatorRelease = providers.gradleProperty("emulatorRelease").isPresent
 
@@ -54,10 +59,13 @@ android {
         applicationId = "xyz.imbex.esound"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "2.0"
         testInstrumentationRunner = "xyz.imbex.esound.TestRunner"
         buildConfigField("String", "YTDLP_VERSION", "\"$ytdlpVersion\"")
+        buildConfigField("String", "WEBSITE", "\"$website\"")
+        buildConfigField("String", "TEST_WEBSITE", "\"$testWebsite\"")
+        manifestPlaceholders["cleartext"] = false
     }
 
     signingConfigs {
@@ -72,10 +80,15 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
+            manifestPlaceholders["cleartext"] = true
             // Emulators run on x86_64
             ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         }
         release {
+            if (emulatorRelease) {
+                buildConfigField("String", "WEBSITE", "\"$testWebsite\"")
+                manifestPlaceholders["cleartext"] = true
+            }
             ndk { abiFilters += if (emulatorRelease) listOf("x86_64") else listOf("arm64-v8a", "armeabi-v7a") }
             isMinifyEnabled = true
             isShrinkResources = true
@@ -88,10 +101,7 @@ android {
     // the folder it unpacks native libraries to.
     packaging { jniLibs { useLegacyPackaging = true } }
 
-    buildFeatures {
-        compose = true
-        buildConfig = true
-    }
+    buildFeatures { buildConfig = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -105,16 +115,13 @@ androidComponents {
 }
 
 dependencies {
-    implementation(platform(libs.compose.bom))
-    implementation(libs.compose.ui)
-    implementation(libs.compose.material3)
-    implementation(libs.compose.icons)
-    implementation(libs.activity.compose)
+    implementation(libs.activity)
+    implementation(libs.core)
+    implementation(libs.webkit)
+    implementation(libs.coroutines)
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.session)
     implementation(libs.media3.datasource)
-    implementation(libs.coil.compose)
-    implementation(libs.coil.network)
     implementation(libs.youtubedl)
     testImplementation(libs.junit)
     testImplementation(libs.json)

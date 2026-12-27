@@ -2,7 +2,8 @@ name: Android app
 
 on:
   push:
-    paths: ['android/**', '.github/workflows/android.yml']
+    # The app shows the website, so a change to that can break it too
+    paths: ['android/**', 'public/**', '.github/workflows/android.yml']
 
 permissions:
   contents: read
@@ -24,6 +25,15 @@ jobs:
         with:
           # The app lives on a branch, which has no cache of main's to use
           cache-read-only: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install the website, which the app is tested with
+        working-directory: .
+        run: npm ci
+        env:
+          YOUTUBE_DL_SKIP_DOWNLOAD: 'true'
       - name: Unit tests and lint
         run: ./gradlew :app:testDebugUnitTest :app:lintDebug
       - name: Build
@@ -35,8 +45,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      # Uses the real YouTube, so this can also fail because YouTube refuses GitHub's computers
-      - name: Search, play and save on an emulated phone
+      - name: Sign in, play and save on an emulated phone
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34

@@ -23,7 +23,7 @@ class YtdlpTest {
             if (e.message.orEmpty().contains("not a bot")) assumeNoException(e)
             throw e
         }
-        Log.i("PhoneTest", "Found audio in format ${location.format}, ${location.size} bytes")
+        Log.i(TAG, "Found audio in format ${location.format}, ${location.size} bytes")
         assertTrue(location.url.contains("googlevideo.com"))
     }
 }
