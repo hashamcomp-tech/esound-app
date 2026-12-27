@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Checks on a connected emulator that the shrunk release build signs in to the
-# website, and saves a song shared from YouTube. The other tests use the debug
-# build. YouTube refuses audio to most data centers. Its refusal passes too,
-# because it shows that yt-dlp runs in this build.
+# website, and asks YouTube for the songs of the library. The other tests use
+# the debug build. YouTube refuses audio to most data centers. Its refusal passes
+# too, because it shows that yt-dlp runs in this build.
 set -euo pipefail
 apk=$1
 app=xyz.imbex.esound
@@ -36,11 +36,11 @@ tap 'resource-id="login-password"'
 adb shell input text secret123
 adb shell input keyevent KEYCODE_ENTER
 for _ in $(seq 60); do
-  if adb logcat -d -s AudioFinder | grep -qE "Found A2VpR8HahKc|not a bot"; then
-    echo "The release build signed in, and asked YouTube for the shared song"
+  if adb logcat -d -s AudioFinder | grep -qE "Found |not a bot|This video is unavailable"; then
+    echo "The release build signed in, and asked YouTube for a song of the library"
     exit 0
   fi
   sleep 2
 done
-echo "The release build didn't save the shared song" >&2
+echo "The release build didn't ask YouTube for a song" >&2
 exit 1

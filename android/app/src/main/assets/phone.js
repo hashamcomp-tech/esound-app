@@ -9,8 +9,9 @@
  *  - the audio cache: songs kept as files on the phone
  *
  * It relies on these names in public/app.js: AUDIO_CACHE ('esound-audio-…'),
- * browserSaves, downloadURL, refreshLibrary, fetchPlaylists, switchView, showToast, state,
- * closeFullscreenPlayer and closeMobileSidebar.
+ * browserSaves, cacheSongsForOffline, downloadURL, refreshLibrary, fetchPlaylists,
+ * loadSearchHistory, switchView, showToast, state, closeFullscreenPlayer and
+ * closeMobileSidebar.
  */
 (() => {
     const phone = window.esoundPhone;
@@ -335,6 +336,11 @@
             }
             return post.call(this, message, ...rest);
         };
+        // The first time the app is opened, the service worker only starts after
+        // the page has listed its songs, and the page doesn't ask again by itself
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+            if (pageState()) cacheSongsForOffline(pageState().songs);
+        });
     }
 
     // --- Requests the phone answers instead of the server ---

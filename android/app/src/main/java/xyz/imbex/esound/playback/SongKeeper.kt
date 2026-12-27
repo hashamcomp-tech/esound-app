@@ -42,7 +42,7 @@ class SongKeeper(
         work()
     }
 
-    /** Keeps a song before all others. Returns false if that didn't work. */
+    /** Keeps a song before all others. Tries once, because the page asks again. Returns false if that didn't work. */
     suspend fun keepNow(file: String): Boolean {
         if (songs.isKept(songs.find(file))) return true
         gaveUp -= file
@@ -82,7 +82,7 @@ class SongKeeper(
                 current = file
                 currentForgotten = false
                 if (!songs.isKept(song)) onChange(file, false)
-                val saved = withContext(Dispatchers.IO) { save(song) }
+                val saved = withContext(Dispatchers.IO) { save(song, attempts = if (file in urgent) 1 else ATTEMPTS) }
                 current = null
                 // Deleted from the library while it was loading
                 if (saved && currentForgotten) songs.audioFile(song.key).delete()
@@ -94,11 +94,11 @@ class SongKeeper(
         }
     }
 
-    private fun save(song: Song): Boolean {
+    private fun save(song: Song, attempts: Int): Boolean {
         val file = songs.audioFile(song.key)
         if (file.exists()) return true
         val part = File(file.path + ".part")
-        repeat(ATTEMPTS) { attempt ->
+        repeat(attempts) { attempt ->
             try {
                 part.outputStream().use { out -> audio.copy(song, out, startOver = { out.channel.truncate(0) }) }
                 if (part.renameTo(file)) return true
