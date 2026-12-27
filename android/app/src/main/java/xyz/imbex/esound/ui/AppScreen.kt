@@ -20,6 +20,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -87,7 +88,10 @@ fun AppScreen(model: AppViewModel) {
             exit = slideOutVertically { it },
         ) {
             BackHandler { playerOpen = false }
-            FullPlayer(model, onClose = { playerOpen = false })
+            // Outside the Scaffold, text and icons would otherwise be black
+            Surface(color = MaterialTheme.colorScheme.background) {
+                FullPlayer(model, onClose = { playerOpen = false })
+            }
         }
     }
 }

@@ -112,7 +112,6 @@ fun FullPlayer(model: AppViewModel, onClose: () -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
             // Keeps taps from reaching the screen underneath
             .clickable(interactionSource = null, indication = null, onClick = {})
             .safeDrawingPadding()
