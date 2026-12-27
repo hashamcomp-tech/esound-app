@@ -56,7 +56,7 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "1.0"
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunner = "xyz.imbex.esound.TestRunner"
         buildConfigField("String", "YTDLP_VERSION", "\"$ytdlpVersion\"")
     }
 
@@ -121,4 +121,5 @@ dependencies {
     androidTestImplementation(libs.androidx.test.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.uiautomator)
+    androidTestImplementation(libs.mockwebserver)
 }

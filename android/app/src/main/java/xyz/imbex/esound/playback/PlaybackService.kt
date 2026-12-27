@@ -35,6 +35,7 @@ class PlaybackService : MediaSessionService() {
     private lateinit var player: ExoPlayer
     private var session: MediaSession? = null
     private var retried: String? = null
+    private var skipped = 0
     private var extending: Job? = null
 
     override fun onCreate() {
@@ -72,7 +73,10 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
-            if (playbackState == Player.STATE_READY) retried = null
+            if (playbackState == Player.STATE_READY) {
+                retried = null
+                skipped = 0
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -83,8 +87,10 @@ class PlaybackService : MediaSessionService() {
             if (retried != id) {
                 retried = id
                 player.prepare()
-            } else if (player.hasNextMediaItem() && player.playWhenReady) {
-                // One song YouTube won't give shouldn't end the music.
+            } else if (player.hasNextMediaItem() && player.playWhenReady && skipped < MAX_SKIPS) {
+                // One song YouTube won't give shouldn't end the music. When it
+                // gives none, stop instead of running through the whole queue.
+                skipped++
                 player.seekToNextMediaItem()
                 player.prepare()
             }
@@ -125,5 +131,6 @@ class PlaybackService : MediaSessionService() {
     private companion object {
         const val TAG = "PlaybackService"
         const val RADIO_MARGIN = 2
+        const val MAX_SKIPS = 2
     }
 }

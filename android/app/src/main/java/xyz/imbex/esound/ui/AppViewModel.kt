@@ -65,7 +65,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         player.connect()
         viewModelScope.launch {
             snapshotFlow { player.state.failed }.collect {
-                if (it) say("Couldn't play ${player.state.song?.title ?: "this song"}. Check your connection, then press play.")
+                if (it) say("Couldn't play ${player.state.song?.title ?: "this song"}. YouTube refused it or the connection dropped. Press play to try again.")
             }
         }
     }

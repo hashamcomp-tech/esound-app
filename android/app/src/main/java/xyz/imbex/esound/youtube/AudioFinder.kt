@@ -20,11 +20,20 @@ class AudioLocation(
     val expiresAt: Long,
 )
 
+/** Finds where a song's audio is. */
+interface AudioFinder {
+    /** Asks for [format] again if given, so a half-loaded song can go on where it stopped. */
+    fun find(id: String, format: String? = null): AudioLocation
+
+    /** Forgets an address that didn't work, and searches more thoroughly next time. */
+    fun reject(id: String)
+}
+
 /**
  * Finds a song's audio on YouTube with yt-dlp, running on the phone itself.
  * Calls block for a few seconds, so keep them off the main thread.
  */
-class AudioFinder(private val context: Context, private val updater: YtdlpUpdater) {
+class YtdlpAudioFinder(private val context: Context, private val updater: YtdlpUpdater) : AudioFinder {
     private val found = ConcurrentHashMap<String, AudioLocation>()
     private val locks = ConcurrentHashMap<String, Any>()
     // Songs whose quick lookup gave an address that didn't work
@@ -33,8 +42,7 @@ class AudioFinder(private val context: Context, private val updater: YtdlpUpdate
     private val processes = Semaphore(2, true)
     private val cacheFolder = File(context.cacheDir, "yt-dlp")
 
-    /** Asks for [format] again if given, so a half-loaded song can go on where it stopped. */
-    fun find(id: String, format: String? = null): AudioLocation = synchronized(locks.getOrPut(id) { Any() }) {
+    override fun find(id: String, format: String?): AudioLocation = synchronized(locks.getOrPut(id) { Any() }) {
         found[id]?.takeIf { it.expiresAt > System.currentTimeMillis() }?.let { return it }
         val location = try {
             lookUp(id, format)
@@ -54,8 +62,7 @@ class AudioFinder(private val context: Context, private val updater: YtdlpUpdate
         return location
     }
 
-    /** Forgets an address that didn't work, and searches more thoroughly next time. */
-    fun reject(id: String) {
+    override fun reject(id: String) {
         found.remove(id)
         thorough += id
     }

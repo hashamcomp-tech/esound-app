@@ -10,7 +10,6 @@ import androidx.test.uiautomator.Until
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -21,11 +20,15 @@ import xyz.imbex.esound.ui.Loadable
 import xyz.imbex.esound.ui.Tab
 import androidx.lifecycle.ViewModelProvider
 
-/** Uses the app like a person would, with the real YouTube, so it needs the internet. */
+/**
+ * Uses the app like a person would. Search and recommendations are the real
+ * ones, so this needs the internet. The audio is a recording from [TestApp],
+ * because YouTube refuses audio to computers in data centers.
+ */
 @RunWith(AndroidJUnit4::class)
 class PhoneTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
-    private val app = instrumentation.targetContext.applicationContext as ESoundApp
+    private val app = instrumentation.targetContext.applicationContext as TestApp
     private val device = UiDevice.getInstance(instrumentation)
     private val pictures = File(app.getExternalFilesDir(null), "screenshots").apply { mkdirs() }
 
@@ -61,10 +64,9 @@ class PhoneTest {
             // Goes on to another song while the screen is off
             device.sleep()
             started = System.currentTimeMillis()
-            onMain { model.player.seekTo(model.player.durationMs - 5_000) }
+            onMain { model.player.seekTo(55_000) }
             waitFor("the next song with the screen off", 180) { playing().let { it != null && it != first.id } }
             Log.i(TAG, "Next song played ${System.currentTimeMillis() - started} ms after 5 s before the end")
-            assertNotEquals(first.id, playing())
             device.wakeUp()
             device.executeShellCommand("wm dismiss-keyguard")
             onMain { model.tab = Tab.FOR_YOU }
@@ -76,6 +78,12 @@ class PhoneTest {
             device.wait(Until.findObject(By.desc("Close player")), 5_000)
             picture("player")
             device.pressBack()
+
+            // Goes on to the next song when one can't be played
+            val broken = found[2]
+            app.broken = broken.id
+            onMain { model.player.play(listOf(broken, first), 0) }
+            waitFor("the song after a broken one", 30) { playing() == first.id }
 
             // Saves, and plays the saved song without internet
             val second = found[1]
@@ -91,12 +99,19 @@ class PhoneTest {
             try {
                 onMain { model.player.play(listOf(second), 0) }
                 waitFor("the saved song offline", 20) { playing() == second.id && onMain { model.player.positionMs } > 2_000 }
-                onMain { model.player.seekTo(60_000) }
-                waitFor("a jump in the saved song", 20) { playing() == second.id && onMain { model.player.positionMs } > 61_000 }
+                onMain { model.player.seekTo(30_000) }
+                waitFor("a jump in the saved song", 20) { playing() == second.id && onMain { model.player.positionMs } > 31_000 }
             } finally {
                 device.executeShellCommand("svc wifi enable")
                 device.executeShellCommand("svc data enable")
             }
+
+            // Tries a save that failed again
+            onMain { model.save(broken) }
+            waitFor("the failed save", 30) { app.library.content.value?.find(broken.id)?.state == SaveState.FAILED }
+            app.broken = null
+            onMain { model.save(broken) }
+            waitFor("the second try", 60) { app.library.content.value?.find(broken.id)?.state == SaveState.SAVED }
 
             runBlocking { app.library.remove(second.id) }
             assertEquals(false, app.library.audioFile(second.id).exists())

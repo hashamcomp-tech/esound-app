@@ -11,16 +11,17 @@ import xyz.imbex.esound.playback.SongAudio
 import xyz.imbex.esound.playback.SongSaver
 import xyz.imbex.esound.youtube.AudioFinder
 import xyz.imbex.esound.youtube.YouTubeMusic
+import xyz.imbex.esound.youtube.YtdlpAudioFinder
 import xyz.imbex.esound.youtube.YtdlpUpdater
 
-class ESoundApp : Application() {
+open class ESoundApp : Application() {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     val youTube = YouTubeMusic()
     val library by lazy { Library(this) }
-    val finder by lazy { AudioFinder(this, updater) }
+    open val finder: AudioFinder by lazy { YtdlpAudioFinder(this, updater) }
     val audio by lazy { SongAudio(this, library, finder) }
     val saver by lazy { SongSaver(scope, library, audio) }
-    private val updater by lazy { YtdlpUpdater(this) }
+    val updater by lazy { YtdlpUpdater(this) }
 
     override fun onCreate() {
         super.onCreate()

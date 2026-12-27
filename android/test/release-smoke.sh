@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Checks on a connected emulator that the shrunk release build starts, and
 # plays a song shared from YouTube. The app's own tests use the debug build.
+# YouTube refuses audio to most data centers. Its refusal passes too, because
+# it shows that yt-dlp runs in this build.
 set -euo pipefail
 apk=$1
 app=xyz.imbex.esound
@@ -30,6 +32,10 @@ tap "One More Time"
 for _ in $(seq 90); do
   if adb shell dumpsys media_session | grep -A12 "$app" | grep -qE "state=(PLAYING|3)"; then
     echo "The release build plays"
+    exit 0
+  fi
+  if adb logcat -d -s AudioFinder | grep -q "not a bot"; then
+    echo "The release build asked YouTube for audio, and YouTube refused this computer"
     exit 0
   fi
   sleep 2
