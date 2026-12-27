@@ -36,6 +36,9 @@ async function fetchSong({ id, videoId }) {
       noSimulate: true, // Looks up the details and downloads in one go
       format: 'bestaudio[ext=m4a]/bestaudio[acodec!=none]/bestaudio/best',
       maxFilesize: '90M',
+      // Some YouTube audio servers never answer over IPv6 from here, and yt-dlp
+      // waits 20 seconds before it tries IPv4
+      forceIpv4: true,
       output: path.join(dir, 'song.%(ext)s'),
       ...config.ytdlpBaseOptions()
     });

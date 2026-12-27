@@ -79,6 +79,7 @@ describe('fetching blocked songs from home', () => {
     assert.equal(part.status, 206);
     assert.equal(await part.text(), 'ftyp');
     assert.equal(lines('home.log').length, 1, 'fetched once');
+    assert.match(lines('home.log')[0], /--force-ipv4/);
   });
 
   it('does not ask home when the server can get the song itself', async () => {
