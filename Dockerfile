@@ -12,7 +12,11 @@ FROM node:22-bookworm-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates ffmpeg python3 python3-venv \
  && rm -rf /var/lib/apt/lists/*
-RUN python3 -m venv /opt/yt-dlp \
+# YouTube changes often. A new value here installs the newest yt-dlp instead of
+# reusing the cached one.
+ARG YTDLP_REFRESH=
+RUN echo "yt-dlp refresh: $YTDLP_REFRESH" \
+ && python3 -m venv /opt/yt-dlp \
  && /opt/yt-dlp/bin/pip install --no-cache-dir "yt-dlp[default]" \
  && ln -s /opt/yt-dlp/bin/yt-dlp /usr/local/bin/yt-dlp \
  && echo "--js-runtimes node" > /etc/yt-dlp.conf

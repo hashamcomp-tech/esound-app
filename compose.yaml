@@ -1,9 +1,13 @@
 services:
   esound:
-    build: .
+    build:
+      context: .
+      args:
+        - YTDLP_REFRESH
+    image: esound
     restart: unless-stopped
     ports:
-      - "3000:3000"
+      - "${BIND_ADDRESS:-0.0.0.0}:3000:3000"
     volumes:
       - esound-data:/data
 

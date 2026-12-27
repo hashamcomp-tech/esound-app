@@ -117,6 +117,20 @@ fly secrets set ADMIN_PASSWORD=<8+ characters>
 fly deploy --ha=false                  # one machine only: the library is on one disk
 ```
 
+### On a free Oracle Cloud server
+
+Oracle's [Always Free](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm) Arm server is big enough. Create an Ubuntu 24.04 instance with the `VM.Standard.A1.Flex` shape in your home region, connect to it with SSH, then:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/hashamcomp-tech/esound-app/main/setup-server.sh
+sudo bash setup-server.sh           # installs eSound and starts it
+sudo bash setup-server.sh tunnel    # asks for the tunnel token, see "Use your own domain"
+```
+
+This works on any Ubuntu server. eSound only listens on the server itself, so no ports need opening. Every night the server installs the newest `main` and `yt-dlp`, and goes back to the previous version if the new one doesn't start. To turn that off, run `sudo systemctl disable --now esound-update.timer`.
+
+Oracle can reclaim free servers that are idle for 7 days, so keep a copy of the library elsewhere.
+
 ### On a home device or rented server
 
 ```bash
