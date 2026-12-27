@@ -340,6 +340,7 @@
         // the page has listed its songs, and the page doesn't ask again by itself
         navigator.serviceWorker.addEventListener('controllerchange', () => {
             if (pageState()) cacheSongsForOffline(pageState().songs);
+            rememberUser();
         });
     }
 
@@ -433,8 +434,15 @@
     let askedOldLibrary = false;
     let shared = null;
 
+    // The page asks who is signed in when it opens, and signs out if there is no
+    // answer. Asking once now lets the service worker answer that without internet.
+    function rememberUser() {
+        if (token()) realFetch('/api/auth/me', { headers: { Authorization: `Bearer ${token()}` } }).catch(() => {});
+    }
+
     function signedIn() {
         if (!token()) return;
+        if (!isSignedIn) rememberUser();
         isSignedIn = true;
         saveShared();
         if (askedOldLibrary) return;
