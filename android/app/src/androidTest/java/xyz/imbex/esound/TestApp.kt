@@ -59,6 +59,8 @@ class TestApp : ESoundApp() {
             return AudioLocation(server.url("/$id").toString(), emptyMap(), "140", recording.size.toLong(), Long.MAX_VALUE)
         }
 
+        override fun prepare(id: String, format: String?) = Unit
+
         override fun reject(id: String) = Unit
     }
 

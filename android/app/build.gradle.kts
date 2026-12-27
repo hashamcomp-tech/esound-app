@@ -59,8 +59,8 @@ android {
         applicationId = "xyz.imbex.esound"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "2.1"
+        versionCode = 5
+        versionName = "2.2"
         testInstrumentationRunner = "xyz.imbex.esound.TestRunner"
         buildConfigField("String", "YTDLP_VERSION", "\"$ytdlpVersion\"")
         buildConfigField("String", "WEBSITE", "\"$website\"")
@@ -122,6 +122,8 @@ dependencies {
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.session)
     implementation(libs.media3.datasource)
+    implementation(libs.media3.okhttp)
+    implementation(libs.okhttp)
     implementation(libs.youtubedl)
     testImplementation(libs.junit)
     testImplementation(libs.json)

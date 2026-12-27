@@ -289,6 +289,18 @@
         return json(body, response.status);
     }
 
+    // Songs on screen are looked up before one is tapped. Only the first ones,
+    // because YouTube distrusts phones that ask for a lot.
+    const LOOK_AHEAD = 6;
+    async function prepareSongs(response) {
+        try {
+            const { results, groups } = await response.clone().json();
+            const items = results || groups.flatMap(group => group.items);
+            const videos = items.slice(0, LOOK_AHEAD).map(item => item.id).filter(Boolean);
+            if (videos.length) send({ type: 'soon', videos });
+        } catch { /* The page itself tells when an answer is no good */ }
+    }
+
     window.fetch = async (input, options = {}) => {
         const url = new URL(typeof input === 'string' ? input : input.url || input, location.href);
         if (url.origin !== location.origin) return realFetch(input, options);
@@ -304,6 +316,7 @@
 
         const response = await realFetch(input, options);
         if (!response.ok) return response;
+        if (/^\/api\/(search|recommendations)$/.test(url.pathname)) prepareSongs(response);
         const deleted = method === 'DELETE' && url.pathname.match(/^\/api\/songs\/([^/]+)$/);
         if (deleted) forgetSong(decodeURIComponent(deleted[1]));
         if (/^\/api\/(songs|download|playlists\/[^/]+\/songs|songs\/[^/]+\/retry)$/.test(url.pathname) && !deleted) {

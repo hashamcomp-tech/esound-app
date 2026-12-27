@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.core.net.toUri
@@ -79,11 +80,14 @@ class PhonePlayer(
     private var source: String? = null
     private var retried: String? = null
     private var skipped = 0
+    private var asked = 0L // When a song was picked that hasn't started yet
     private var extending: Job? = null
     private var extendingAfter: String? = null
 
     init {
         player.repeatMode = Player.REPEAT_MODE_ALL
+        // Has the start of the next song ready, so skipping to it is immediate
+        player.preloadConfiguration = ExoPlayer.PreloadConfiguration(PRELOAD_US)
         player.addListener(Events())
         network.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             // Goes on with a song that stopped because the phone was offline
@@ -109,6 +113,7 @@ class PhonePlayer(
         this.source = source
         retried = null
         skipped = 0
+        asked = SystemClock.elapsedRealtime()
         player.setMediaItems(tracks.map(::item), index, 0)
         player.prepare()
         player.play()
@@ -226,6 +231,8 @@ class PhonePlayer(
             if (playbackState != Player.STATE_READY) return
             retried = null
             skipped = 0
+            if (asked > 0) Log.i(TAG, "Started ${SystemClock.elapsedRealtime() - asked} ms after the tap")
+            asked = 0
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -294,6 +301,7 @@ class PhonePlayer(
         const val TAG = "PhonePlayer"
         const val TICK_MS = 500L
         const val SAFE_BUFFER_MS = 20_000L
+        const val PRELOAD_US = 10_000_000L
         const val MAX_SKIPS = 2
         const val RADIO_MARGIN = 2
         val RADIO_SOURCES = listOf("foryou", "discover")

@@ -135,6 +135,7 @@ class Site(private val app: ESoundApp, private val address: String) {
                 sendPlayer() // The music goes on when the page is opened again
                 passOnShared()
             }
+            "soon" -> app.audio.prepare(message.getJSONArray("videos").let { videos -> List(videos.length()) { videos.getString(it) } })
             "songs" -> {
                 app.songs.remember(
                     message.getJSONArray("songs").objects().map {

@@ -10,7 +10,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.TransferListener
@@ -18,6 +17,7 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -27,6 +27,8 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicInteger
+import okhttp3.OkHttpClient
 import xyz.imbex.esound.data.Song
 import xyz.imbex.esound.data.Songs
 import xyz.imbex.esound.youtube.AudioFinder
@@ -41,7 +43,13 @@ import xyz.imbex.esound.youtube.AudioFinder
  * again, or keeping it after playing it, doesn't load it twice.
  */
 @OptIn(UnstableApi::class)
-class SongAudio(context: Context, private val site: String, private val songs: Songs, private val finder: AudioFinder) : DataSource.Factory {
+class SongAudio(
+    context: Context,
+    private val site: String,
+    private val songs: Songs,
+    private val finder: AudioFinder,
+    client: OkHttpClient,
+) : DataSource.Factory {
     private enum class Place { PHONE, SERVER, YOUTUBE }
 
     // YouTube has each song in several formats. A half-loaded song has to go on in the same one.
@@ -54,7 +62,9 @@ class SongAudio(context: Context, private val site: String, private val songs: S
         StandaloneDatabaseProvider(context),
     )
     private val lookups = Executors.newCachedThreadPool()
-    private val http = DefaultHttpDataSource.Factory().setConnectTimeoutMs(15_000).setReadTimeoutMs(15_000)
+    private val lookAhead = Executors.newSingleThreadExecutor()
+    private val preparing = AtomicInteger()
+    private val http = OkHttpDataSource.Factory(client)
     private val server = CacheDataSource.Factory()
         .setCache(cache)
         .setCacheKeyFactory { serverKey(songOf(it.uri)) }
@@ -69,6 +79,17 @@ class SongAudio(context: Context, private val site: String, private val songs: S
         .setUpstreamDataSourceFactory(ResolvingDataSource.Factory(http) { locate(it) })
 
     override fun createDataSource(): DataSource = SongDataSource()
+
+    /** Looks up songs that may be played soon, instead of those named before. */
+    fun prepare(videos: List<String>) {
+        val number = preparing.incrementAndGet()
+        lookAhead.execute {
+            for (id in videos) {
+                if (preparing.get() != number) return@execute
+                if (!songs.isKept(Song(null, id, onServer = false))) finder.prepare(id, formats.getString(id, null))
+            }
+        }
+    }
 
     /** Call when a song's audio didn't load, so that the next try looks it up again. */
     fun reject(song: Song) {
@@ -203,7 +224,7 @@ class SongAudio(context: Context, private val site: String, private val songs: S
     companion object {
         private const val TAG = "SongAudio"
         private const val CACHE_BYTES = 512L * 1024 * 1024
-        private const val QUICK_SECONDS = 8L
+        private const val QUICK_SECONDS = 3L
         private const val CHUNK_BYTES = 1024L * 1024
 
         private fun serverKey(song: Song) = "server:${song.file}"

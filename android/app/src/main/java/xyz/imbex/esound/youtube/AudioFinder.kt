@@ -7,8 +7,11 @@ import com.yausername.youtubedl_android.YoutubeDLException
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.io.File
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
+import org.json.JSONException
 import org.json.JSONObject
 
 /** Where to get a song's audio from. YouTube's addresses stop working after a few hours. */
@@ -20,21 +23,33 @@ class AudioLocation(
     val expiresAt: Long,
 )
 
+/** When an address stops working. A song started just before that still has to load. */
+internal fun expiryOf(url: String, now: Long): Long {
+    val expires = Regex("[?&/]expire[=/](\\d+)").find(url)?.groupValues?.get(1)?.toLong()?.times(1000)
+    return (expires ?: (now + 60 * 60 * 1000)) - 10 * 60 * 1000
+}
+
 /** Finds where a song's audio is. */
 interface AudioFinder {
     /** Asks for [format] again if given, so a half-loaded song can go on where it stopped. */
     fun find(id: String, format: String? = null): AudioLocation
+
+    /** Finds a song that may be played soon, if that is quick. */
+    fun prepare(id: String, format: String? = null)
 
     /** Forgets an address that didn't work, and searches more thoroughly next time. */
     fun reject(id: String)
 }
 
 /**
- * Finds a song's audio on YouTube with yt-dlp, running on the phone itself.
- * Calls block for a few seconds, so keep them off the main thread.
+ * Finds a song's audio on YouTube: with a quick request of its own, or else with
+ * yt-dlp, running on the phone itself. Calls block, for a few seconds if it takes
+ * yt-dlp, so keep them off the main thread.
  */
-class YtdlpAudioFinder(private val context: Context, private val updater: YtdlpUpdater) : AudioFinder {
-    private val found = ConcurrentHashMap<String, AudioLocation>()
+class YouTubeAudioFinder(context: Context, private val updater: YtdlpUpdater, private val direct: DirectLookup) : AudioFinder {
+    private class Found(val location: AudioLocation, val at: Long)
+
+    private val found = ConcurrentHashMap<String, Found>()
     private val locks = ConcurrentHashMap<String, Any>()
     // Songs whose quick lookup gave an address that didn't work
     private val thorough = ConcurrentHashMap.newKeySet<String>()
@@ -43,8 +58,8 @@ class YtdlpAudioFinder(private val context: Context, private val updater: YtdlpU
     private val cacheFolder = File(context.cacheDir, "yt-dlp")
 
     override fun find(id: String, format: String?): AudioLocation = synchronized(locks.getOrPut(id) { Any() }) {
-        found[id]?.takeIf { it.expiresAt > System.currentTimeMillis() }?.let { return it }
-        val location = try {
+        known(id)?.let { return it }
+        val location = askDirectly(id, format) ?: try {
             lookUp(id, format)
         } catch (e: InterruptedException) {
             throw e
@@ -58,13 +73,40 @@ class YtdlpAudioFinder(private val context: Context, private val updater: YtdlpU
                 throw IOException(reason(again), again)
             }
         }
-        found[id] = location
+        found[id] = Found(location, System.currentTimeMillis())
         return location
     }
 
+    override fun prepare(id: String, format: String?) = synchronized(locks.getOrPut(id) { Any() }) {
+        if (known(id) == null) askDirectly(id, format)?.let { found[id] = Found(it, System.currentTimeMillis()) }
+    }
+
     override fun reject(id: String) {
-        found.remove(id)
-        thorough += id
+        // An older address may only have stopped working because the phone went
+        // from Wi-Fi to mobile data, so then a new one of the same kind will do
+        val at = found.remove(id)?.at
+        if (at == null || at > System.currentTimeMillis() - FRESH_MS) thorough += id
+    }
+
+    private fun known(id: String) = found[id]?.location?.takeIf { it.expiresAt > System.currentTimeMillis() }
+
+    private fun askDirectly(id: String, format: String?): AudioLocation? {
+        if (id in thorough) return null
+        val started = System.currentTimeMillis()
+        return try {
+            direct.find(id, format).also { Log.i(TAG, "Found $id in ${System.currentTimeMillis() - started} ms (direct)") }
+        } catch (e: SocketTimeoutException) {
+            Log.w(TAG, "YouTube took too long to answer about $id")
+            null
+        } catch (e: InterruptedIOException) {
+            throw e // Another song was picked
+        } catch (e: IOException) {
+            Log.w(TAG, "YouTube didn't directly give $id: ${e.message}")
+            null
+        } catch (e: JSONException) {
+            Log.w(TAG, "YouTube's answer about $id has changed", e)
+            null
+        }
     }
 
     private fun lookUp(id: String, format: String?): AudioLocation {
@@ -103,6 +145,7 @@ class YtdlpAudioFinder(private val context: Context, private val updater: YtdlpU
 
     companion object {
         private const val TAG = "AudioFinder"
+        private const val FRESH_MS = 60_000L
         private const val FORMATS = "bestaudio[ext=m4a][protocol=https]/bestaudio[protocol=https]/best[protocol=https]"
 
         internal fun parse(output: String, now: Long): AudioLocation {
@@ -110,14 +153,12 @@ class YtdlpAudioFinder(private val context: Context, private val updater: YtdlpU
             val json = JSONObject(line)
             val url = json.getString("url")
             val headers = json.optJSONObject("http_headers")
-            val expires = Regex("[?&/]expire[=/](\\d+)").find(url)?.groupValues?.get(1)?.toLong()?.times(1000)
             return AudioLocation(
                 url = url,
                 headers = headers?.keys()?.asSequence()?.associateWith { headers.getString(it) }.orEmpty(),
                 format = json.getString("format_id"),
                 size = json.optLong("filesize").takeIf { it > 0 },
-                // A song started just before the address expires still has to load.
-                expiresAt = (expires ?: (now + 60 * 60 * 1000)) - 10 * 60 * 1000,
+                expiresAt = expiryOf(url, now),
             )
         }
 
