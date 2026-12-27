@@ -147,7 +147,7 @@ A Cloudflare tunnel gives eSound a permanent address on your domain for free. Th
 2. In Cloudflare, open **Networking > Tunnels** and create a tunnel. Copy the token from the install command, but don't run the command.
 3. Start the tunnel, so Cloudflare shows it as Healthy:
    - **Mac:** `./setup-domain.sh music.example.com`, and paste the token when asked.
-   - **Docker:** put `TUNNEL_TOKEN=<token>` in `.env`, then run `docker compose --profile domain up -d --build`.
+   - **Docker:** put `TUNNEL_TOKEN=<token>` in `.env`, then run `docker compose --profile domain up -d --build`. In Docker Desktop, turn on **Enable host networking** in its settings first.
 4. In the tunnel, add a **Published application** route from `music.example.com` to `http://localhost:3000`.
 
 Run the tunnel on one computer at a time. If two run it, Cloudflare splits visitors between them. Anyone with the token can run your tunnel, so keep it private.
