@@ -1,17 +1,20 @@
 /**
  * Runs in the eSound website before its own scripts, but only inside the app.
  *
- * The website stays as it is. This file replaces the parts of the browser it
- * uses for sound and downloads with ones that hand the work to the phone:
- *  - Audio: played by the app, so it goes on with the screen locked
- *  - navigator.mediaSession: the app's notification and lock screen controls
- *  - /api/stream-url, /audio/*: the phone finds and loads songs itself
- *  - the audio cache: songs kept as files on the phone
+ * The website stays as it is. The app has its own player and queue, and this
+ * file puts them in place of the website's: it passes on what is tapped, and
+ * shows what the app is playing. Saved songs are files on the phone instead of
+ * entries in the browser's cache.
  *
- * It relies on these names in public/app.js: AUDIO_CACHE ('esound-audio-…'),
- * browserSaves, cacheSongsForOffline, downloadURL, refreshLibrary, fetchPlaylists,
- * loadSearchHistory, switchView, showToast, state, closeFullscreenPlayer and
- * closeMobileSidebar.
+ * It relies on these names in public/app.js:
+ *  - replaced: playFrom, playNext, playPrev, togglePlay, resumePlayback, seekTo,
+ *    and state.queue's sync, remove and setShuffle
+ *  - used: state, DOM, browserSaves, trackDuration, formatTime, toPreviewSong,
+ *    updateProgress, updatePlayerUI, updatePlayButtonUI, showPlayerBar,
+ *    updateLibraryPlayingState, cacheSongsForOffline, downloadURL,
+ *    refreshLibrary, fetchPlaylists, switchView, showToast,
+ *    closeFullscreenPlayer, closeMobileSidebar, AUDIO_CACHE ('esound-audio-…')
+ *  - in history.js: recordSearchPlay, loadSearchHistory
  */
 (() => {
     const phone = window.esoundPhone;
@@ -32,164 +35,45 @@
         return new Promise(resolve => requests.set(id, resolve));
     }
 
-    // --- Where a song's audio comes from ---
+    // --- Playing ---
 
-    const AUDIO_PATH = /^\/audio\/(?:live\/)?([^/]+)$/;
-    const STREAM_PATH = /^\/phone\/stream\/([\w-]{11})$/;
-    const preloaded = new WeakMap(); // Stand-in blob -> address of its song
-    const preloadedUrls = new Map(); // blob: address -> address of its song
-
-    // What to tell the app about an address: { file } for a song of the
-    // library, { video } for one on YouTube, or null if it isn't a song
-    function songAt(address) {
-        const url = new URL(preloadedUrls.get(address) || address, location.href);
-        if (url.origin !== location.origin) return null;
-        const file = url.pathname.match(AUDIO_PATH);
-        if (file) return { file: decodeURIComponent(file[1]) };
-        const video = url.pathname.match(STREAM_PATH);
-        return video ? { video: video[1] } : null;
-    }
-
-    const createObjectURL = URL.createObjectURL.bind(URL);
-    const revokeObjectURL = URL.revokeObjectURL.bind(URL);
-    URL.createObjectURL = blob => {
-        const url = createObjectURL(blob);
-        if (preloaded.has(blob)) preloadedUrls.set(url, preloaded.get(blob));
-        return url;
-    };
-    URL.revokeObjectURL = url => {
-        preloadedUrls.delete(url);
-        revokeObjectURL(url);
-    };
-
-    // --- Sound ---
-
-    const players = new Map(); // Number of a loaded song -> its PhoneAudio
-    let lastLoad = 0;
-    let lastOrder = 0;
-
-    // Stands in for the browser's <audio>. The app plays one song at a time, so
-    // a source that isn't a song (the page's silence) is only pretended to play.
+    // What the page knows as its <audio>. The app plays the sound, so this only
+    // tells how far the song is, and passes on orders.
     class PhoneAudio extends EventTarget {
-        constructor(src) {
+        constructor() {
             super();
-            this.preload = 'auto';
-            this.loop = false;
-            this.playbackRate = 1;
+            this.src = '';
             this.paused = true;
-            this._volume = 1;
-            this._src = '';
-            this._song = null;
-            this._load = null;
-            this._waiting = []; // play() calls that have no answer yet
-            this._reset();
-            if (src) this.src = src;
-        }
-
-        _reset() {
+            this.playbackRate = 1;
             this.duration = NaN;
-            this.ended = false;
-            this.error = null;
-            this.readyState = 0;
+            this._volume = 1;
             this._position = 0;
-            this._buffered = 0;
             this._measuredAt = 0;
             this._sounding = false;
-            this._loading = false; // The app hasn't been told about the new source yet
-            this._order = 0;       // Number of the last order given to the app
-        }
-
-        _emit(type) {
-            this.dispatchEvent(new Event(type));
-        }
-
-        // Orders are numbered, because what the app says about its player may
-        // be from before the last one
-        _tell(type, details) {
-            if (!this._song || this._loading) return;
-            lastOrder += 1;
-            this._order = lastOrder;
-            send({ type, order: lastOrder, load: this._load, ...details });
-        }
-
-        _answerPlay(error) {
-            const waiting = this._waiting;
-            this._waiting = [];
-            waiting.forEach(({ resolve, reject }) => (error ? reject(error) : resolve()));
-        }
-
-        get src() {
-            return this._src;
-        }
-
-        set src(address) {
-            this._src = String(address);
-            this.paused = true;
-            this.load();
-        }
-
-        load() {
-            this._tell('pause');
-            this._answerPlay(new DOMException('The song was replaced', 'AbortError'));
-            players.delete(this._load);
-            this._load = null;
-            this._reset();
-            this._song = this._src ? songAt(this._src) : null;
-            if (!this._song) return;
-            lastLoad += 1;
-            const load = lastLoad;
-            this._load = load;
-            players.set(load, this);
-            // The page calls play() right after this, which can go along with it
-            this._loading = true;
-            queueMicrotask(() => {
-                if (this._load !== load) return;
-                this._loading = false;
-                this._tell('load', { ...this._song, play: !this.paused, position: this._position });
-            });
+            this._buffered = 0;
         }
 
         play() {
-            const started = this.paused;
-            this.paused = false;
-            if (started) queueMicrotask(() => this._emit('play'));
-            if (!this._song) {
-                if (started) setTimeout(() => { if (!this.paused && !this._song) this._emit('playing'); });
-                return Promise.resolve();
-            }
-            if (this.ended) this.currentTime = 0;
-            if (this._sounding) return Promise.resolve();
-            this._tell('play');
-            return new Promise((resolve, reject) => this._waiting.push({ resolve, reject }));
+            send({ type: 'resume' });
+            return Promise.resolve();
         }
 
         pause() {
-            if (this.paused) return;
-            this._position = this.currentTime;
-            this._sounding = false;
-            this.paused = true;
-            this._answerPlay(new DOMException('The song was paused', 'AbortError'));
-            this._tell('pause');
-            setTimeout(() => this._emit('pause'));
+            send({ type: 'pause' });
         }
+
+        load() {}
 
         get currentTime() {
             const since = this._sounding ? (performance.now() - this._measuredAt) / 1000 : 0;
-            const position = this._position + since * this.playbackRate;
+            const position = this._position + since;
             return this.duration > 0 ? Math.min(position, this.duration) : position;
         }
 
         set currentTime(seconds) {
             this._position = Math.max(0, Number(seconds) || 0);
             this._measuredAt = performance.now();
-            this.ended = false;
-            if (!this._song) return;
-            this._tell('seek', { position: this._position });
-            setTimeout(() => {
-                this._emit('seeking');
-                this._emit('seeked');
-                this._emit('timeupdate');
-            });
+            send({ type: 'seek', position: this._position });
         }
 
         get buffered() {
@@ -206,93 +90,117 @@
             send({ type: 'volume', volume: this._volume });
         }
 
-        // Takes over what the app says about its player
-        _update(now) {
-            this._buffered = now.buffered;
-            if (now.duration > 0) {
-                this.duration = now.duration;
-                if (!this.readyState) {
-                    this.readyState = 4;
-                    this._emit('loadedmetadata');
-                }
-            }
-            if (now.order < this._order || this._loading || this.error) return;
-
-            if (now.error) {
-                this._sounding = false;
-                this.error = { code: 2, message: now.error };
-                this._emit('error');
-                return;
-            }
-            if (this.paused) return;
+        show(now) {
+            this.paused = !now.playing;
+            this.duration = now.duration || now.track?.duration || NaN;
             this._position = now.position;
             this._measuredAt = performance.now();
-            if (now.ended) {
-                this._end();
-                return;
-            }
-            if (!now.wanted) {
-                // Unplugged headphones, or another app started to play
-                this._sounding = false;
-                this.paused = true;
-                this._emit('pause');
-                return;
-            }
-            const started = now.sounding && !this._sounding;
             this._sounding = now.sounding;
-            if (started) {
-                this._answerPlay();
-                this._emit('playing');
-            }
-            this._emit('progress');
-            if (this._sounding) this._emit('timeupdate');
-        }
-
-        _end() {
-            this._sounding = false;
-            if (!this.loop) {
-                this.ended = true;
-                this.paused = true;
-                this._emit('pause');
-                this._emit('ended');
-                return;
-            }
-            // Loops like a browser does: back at the start, without an "ended".
-            // The page spots that and moves on, unless it wants the song again.
-            const { _load: load } = this;
-            this._position = 0;
-            this._emit('seeking');
-            if (this._load !== load || this.paused) return;
-            this._tell('seek', { position: 0 });
-            this._tell('play');
+            this._buffered = now.buffered;
         }
     }
     window.Audio = PhoneAudio;
 
-    // --- Lock screen and notification ---
+    // `state` is a constant of app.js, so it isn't on `window`
+    const pageState = () => (typeof state === 'undefined' ? null : state);
 
-    window.MediaMetadata = class MediaMetadata {
-        constructor(details = {}) {
-            Object.assign(this, { title: '', artist: '', album: '', artwork: [] }, details);
+    const toTrack = song => ({
+        id: String(song.id),
+        title: song.title,
+        artist: song.artist,
+        duration: song.duration || 0,
+        thumbnail: song.thumbnail,
+        file: song.filename,
+        video: song.videoId || song.youtube_id
+    });
+
+    let played = new Map(); // Id -> the page's own object for each song of the queue
+    let counted = null;     // The last song told to the "played from search" list
+    let isReady = false;    // The player below has been put in place
+    let lastPlayer = null;
+
+    function usePhonePlayer() {
+        window.playFrom = (source, songs, index) => {
+            if (index < 0 || index >= songs.length) return;
+            played = new Map(songs.map(song => [String(song.id), song]));
+            counted = null;
+            send({ type: 'play', source: String(source), index, tracks: songs.map(toTrack) });
+        };
+        window.playNext = () => send({ type: 'next' });
+        window.playPrev = () => send({ type: 'previous' });
+        window.resumePlayback = () => send({ type: 'resume' });
+        window.togglePlay = () => {
+            if (state.currentSong) send({ type: state.isPlaying ? 'pause' : 'resume' });
+            else if (state.songs.length) playFrom('library', state.songs, 0);
+        };
+        window.seekTo = position => {
+            state.audio.currentTime = position;
+            updateProgress();
+        };
+        state.queue.sync = (source, songs) => {
+            songs.forEach(song => { if (played.has(String(song.id))) played.set(String(song.id), song); });
+            send({ type: 'sync', source: String(source), tracks: songs.map(toTrack) });
+        };
+        state.queue.remove = id => send({ type: 'unqueue', track: String(id) });
+        state.queue.setShuffle = on => {
+            state.queue.shuffled = on;
+            send({ type: 'shuffle', on });
+        };
+        isReady = true;
+        if (lastPlayer) showPlayer(lastPlayer);
+    }
+    // Before app.js connects its buttons, which it does at the same moment
+    document.addEventListener('DOMContentLoaded', usePhonePlayer);
+
+    // The page's object for a song, or one like it for songs the app added
+    function pageSong(track) {
+        const id = track.id;
+        if (!played.has(id)) {
+            const own = state.songs.find(song => String(song.id) === id);
+            const { title, artist, thumbnail, duration, video, file } = track;
+            played.set(id, own || (id.startsWith('youtube:')
+                ? toPreviewSong({ id: video, title, channel: artist, thumbnail, durationSeconds: duration })
+                : { id, title, artist, thumbnail, duration, filename: file, youtube_id: video }));
         }
-    };
-    const actions = new Map();
-    let metadata = null;
-    const mediaSession = {
-        playbackState: 'none',
-        get metadata() { return metadata; },
-        set metadata(value) {
-            metadata = value;
-            if (value) send({ type: 'metadata', title: value.title, artist: value.artist, artwork: value.artwork[0]?.src || null });
-            else send({ type: 'clear' });
-        },
-        setActionHandler(action, handler) {
-            if (handler) actions.set(action, handler);
-            else actions.delete(action);
-        },
-        setPositionState() {}
-    };
-    Object.defineProperty(navigator, 'mediaSession', { value: mediaSession, configurable: true });
+        return played.get(id);
+    }
+
+    function showPlayer(now) {
+        lastPlayer = now;
+        if (!isReady) return;
+        state.audio.show(now);
+        state.trackLoaded = Boolean(now.duration);
+        const song = now.track ? pageSong(now.track) : null;
+        const changed = song !== state.currentSong || now.playing !== state.isPlaying;
+        state.currentSong = song;
+        state.isPlaying = Boolean(song) && now.playing;
+        if (state.queue.shuffled !== now.shuffled) {
+            state.queue.shuffled = now.shuffled;
+            for (const { btnShuffle, btnMode } of [DOM.player, DOM.fsPlayer]) {
+                btnShuffle.classList.toggle('active', now.shuffled);
+                btnMode.classList.toggle('active', !now.shuffled);
+            }
+        }
+        if (!song) return;
+        if (changed) {
+            updatePlayerUI();
+            updatePlayButtonUI();
+            updateLibraryPlayingState();
+            showPlayerBar();
+        }
+        const total = formatTime(trackDuration());
+        DOM.player.timeTotal.textContent = total;
+        DOM.fsPlayer.timeTotal.textContent = total;
+        updateProgress();
+        if (now.sounding && counted !== song) {
+            counted = song;
+            recordSearchPlay(song);
+        }
+    }
+
+    function showProblem({ title, reason, skipped }) {
+        showToast(`Could not play ${title}${skipped ? ', skipping' : ''}: ${reason}`, 'error');
+    }
 
     // --- Songs kept on the phone ---
 
@@ -300,7 +208,11 @@
     let firstKept = null;
     const keptKnown = new Promise(resolve => { firstKept = resolve; });
 
-    const fileOf = request => songAt(typeof request === 'string' ? request : request.url)?.file;
+    const fileOf = request => {
+        const url = new URL(typeof request === 'string' ? request : request.url, location.href);
+        const name = url.origin === location.origin && url.pathname.match(/^\/audio\/(?:live\/)?([^/]+)$/)?.[1];
+        return name ? decodeURIComponent(name) : null;
+    };
     const audioCache = {
         async keys() {
             await keptKnown;
@@ -382,24 +294,12 @@
         if (url.origin !== location.origin) return realFetch(input, options);
         const method = (options.method || input.method || 'GET').toUpperCase();
 
-        if (url.pathname === '/api/stream-url') {
-            const video = url.searchParams.get('url')?.match(/[?&]v=([\w-]{11})/)?.[1];
-            if (video) return json({ streamUrl: `/phone/stream/${video}` });
-        }
-
-        const song = method === 'GET' && songAt(url.href);
-        if (song) {
-            // Saving a song for good, or getting the next one ready to play
-            const saving = Boolean(options.signal) && isSave(song.file, options.signal);
-            const { ok } = await untilAborted(ask(saving ? 'save' : 'prepare', song), options.signal);
+        // app.js downloads a new song itself, to put it in the audio cache
+        const file = method === 'GET' && url.pathname.startsWith('/audio/live/') && fileOf(url.href);
+        if (file) {
+            const { ok } = await untilAborted(ask('save', { file }), options.signal);
             if (!ok) return json({ error: 'The phone could not load this song' }, 502);
-            const response = new Response('.', { headers: { 'Content-Type': 'audio/mp4', 'Content-Length': '1' } });
-            response.blob = async () => {
-                const blob = new Blob(['.'], { type: 'audio/mp4' });
-                preloaded.set(blob, url.href);
-                return blob;
-            };
-            return response;
+            return new Response('.', { headers: { 'Content-Type': 'audio/mp4', 'Content-Length': '1' } });
         }
 
         const response = await realFetch(input, options);
@@ -413,12 +313,6 @@
         }
         return response;
     };
-
-    // `state` is a constant of app.js, so it isn't on `window`
-    const pageState = () => (typeof state === 'undefined' ? null : state);
-
-    // `browserSaves` holds the downloads app.js has asked for
-    const isSave = (file, signal) => typeof browserSaves !== 'undefined' && browserSaves.get(file)?.abort?.signal === signal;
 
     function forgetSong(id) {
         const file = pageState()?.songs.find(song => String(song.id) === id)?.filename;
@@ -512,10 +406,10 @@
                 requests.delete(message.id);
                 break;
             case 'player':
-                players.get(message.load)?._update(message);
+                showPlayer(message);
                 break;
-            case 'action':
-                actions.get(message.action)?.({ action: message.action, seekTime: message.position });
+            case 'problem':
+                if (isReady) showProblem(message);
                 break;
             case 'kept':
                 kept.clear();

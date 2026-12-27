@@ -14,6 +14,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
 import xyz.imbex.esound.youtube.AudioFinder
 import xyz.imbex.esound.youtube.AudioLocation
+import xyz.imbex.esound.youtube.YouTubeMusic
 
 @Suppress("unused") // Named in build.gradle.kts
 class TestRunner : AndroidJUnitRunner() {
@@ -43,6 +44,12 @@ class TestApp : ESoundApp() {
             }
             start()
         }
+    }
+
+    /** "Similar one" follows every song. */
+    override val youTube = YouTubeMusic { _, _ ->
+        """{"playlistPanelVideoRenderer": {"videoId": "ggggggggggg", "title": {"runs": [{"text": "Similar one"}]},
+            "longBylineText": {"runs": [{"text": "Someone"}]}, "lengthText": {"runs": [{"text": "1:00"}]}}}"""
     }
 
     override val finder = object : AudioFinder {

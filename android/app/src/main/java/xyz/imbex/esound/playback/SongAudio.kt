@@ -20,17 +20,25 @@ import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import java.io.File
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import xyz.imbex.esound.data.Song
 import xyz.imbex.esound.data.Songs
 import xyz.imbex.esound.youtube.AudioFinder
 
 /**
- * The audio of songs, for playing and for keeping. It comes from the file on
- * this phone, or else from the eSound server if that has a copy, or else from
- * YouTube. What comes over the internet stays in a cache for a while, so playing
- * a song again, or keeping it after playing it, doesn't load it twice.
+ * The audio of songs, for playing and for keeping. A song plays from its file on
+ * this phone, or else straight from YouTube. The eSound server is only asked for
+ * songs that aren't on YouTube, or that YouTube won't give. To keep a song, the
+ * server is asked first, because YouTube distrusts phones that ask for a lot.
+ *
+ * What comes over the internet stays in a cache for a while, so playing a song
+ * again, or keeping it after playing it, doesn't load it twice.
  */
 @OptIn(UnstableApi::class)
 class SongAudio(context: Context, private val site: String, private val songs: Songs, private val finder: AudioFinder) : DataSource.Factory {
@@ -45,6 +53,7 @@ class SongAudio(context: Context, private val site: String, private val songs: S
         LeastRecentlyUsedCacheEvictor(CACHE_BYTES),
         StandaloneDatabaseProvider(context),
     )
+    private val lookups = Executors.newCachedThreadPool()
     private val http = DefaultHttpDataSource.Factory().setConnectTimeoutMs(15_000).setReadTimeoutMs(15_000)
     private val server = CacheDataSource.Factory()
         .setCache(cache)
@@ -66,11 +75,14 @@ class SongAudio(context: Context, private val site: String, private val songs: S
         song.video?.let(finder::reject)
     }
 
-    /** Writes a song's whole audio to [out], and calls [startOver] if it has to begin again. */
-    fun copy(song: Song, out: OutputStream, startOver: () -> Unit = {}) {
+    /**
+     * Writes a song's whole audio to [out], and calls [startOver] if it has to
+     * begin again. Waits while [mayLoad] is false.
+     */
+    fun copy(song: Song, out: OutputStream, mayLoad: () -> Boolean, startOver: () -> Unit) {
         if (song.onServer) {
             try {
-                return copy(song, serverKey(song), server, null, out)
+                return copy(song, serverKey(song), server, null, out, mayLoad)
             } catch (e: IOException) {
                 if (song.video == null) throw e
                 Log.w(TAG, "The server didn't give ${song.key}", e)
@@ -78,10 +90,10 @@ class SongAudio(context: Context, private val site: String, private val songs: S
             }
         }
         val id = song.video ?: throw IOException("Only the server can have ${song.key}, and it doesn't yet")
-        copy(song, id, youTube, { finder.find(id, formats.getString(id, null)).size }, out)
+        copy(song, id, youTube, { finder.find(id, formats.getString(id, null)).size }, out, mayLoad)
     }
 
-    private fun copy(song: Song, cacheKey: String, from: CacheDataSource.Factory, findSize: (() -> Long?)?, out: OutputStream) {
+    private fun copy(song: Song, cacheKey: String, from: CacheDataSource.Factory, findSize: (() -> Long?)?, out: OutputStream, mayLoad: () -> Boolean) {
         val cached = ContentMetadata.getContentLength(cache.getContentMetadata(cacheKey)).takeIf { it > 0 && cache.isCached(cacheKey, 0, it) }
         val total = cached ?: findSize?.invoke()
         val source = from.createDataSource()
@@ -94,6 +106,7 @@ class SongAudio(context: Context, private val site: String, private val songs: S
             try {
                 val expected = source.open(DataSpec(uriOf(song), position, length))
                 while (true) {
+                    while (!mayLoad()) Thread.sleep(250)
                     val read = source.read(buffer, 0, buffer.size)
                     if (read == C.RESULT_END_OF_INPUT) break
                     out.write(buffer, 0, read)
@@ -133,16 +146,37 @@ class SongAudio(context: Context, private val site: String, private val songs: S
             val song = songOf(dataSpec.uri)
             if (dataSpec.position > 0) playingFrom[song.key]?.let { return open(it, song, dataSpec) }
             if (songs.isKept(song)) return open(Place.PHONE, song, dataSpec)
-            if (song.onServer) {
+            if (song.video == null) return open(Place.SERVER, song, dataSpec)
+            try {
+                if (song.onServer) lookUpQuickly(song.video)
+                return open(Place.YOUTUBE, song, dataSpec)
+            } catch (e: InterruptedIOException) {
+                throw e // Another song was picked
+            } catch (e: IOException) {
+                close()
+                if (!song.onServer) throw e
+                Log.w(TAG, "YouTube didn't give ${song.key}, so asking the server", e)
                 try {
                     return open(Place.SERVER, song, dataSpec)
-                } catch (e: IOException) {
-                    if (song.video == null) throw e
-                    Log.w(TAG, "The server didn't give ${song.key}", e)
-                    close()
+                } catch (server: IOException) {
+                    throw e.apply { addSuppressed(server) } // YouTube's reason says more
                 }
             }
-            return open(Place.YOUTUBE, song, dataSpec)
+        }
+
+        // With the server to fall back on, nobody has to wait long for YouTube.
+        // The lookup itself goes on, for the next time the song is played.
+        private fun lookUpQuickly(id: String) {
+            val lookup = lookups.submit { finder.find(id, formats.getString(id, null)) }
+            try {
+                lookup.get(QUICK_SECONDS, TimeUnit.SECONDS)
+            } catch (e: TimeoutException) {
+                throw IOException("YouTube took too long", e)
+            } catch (e: ExecutionException) {
+                throw e.cause as? IOException ?: IOException(e.cause)
+            } catch (e: InterruptedException) {
+                throw InterruptedIOException()
+            }
         }
 
         private fun open(place: Place, song: Song, spec: DataSpec): Long {
@@ -169,6 +203,7 @@ class SongAudio(context: Context, private val site: String, private val songs: S
     companion object {
         private const val TAG = "SongAudio"
         private const val CACHE_BYTES = 512L * 1024 * 1024
+        private const val QUICK_SECONDS = 8L
         private const val CHUNK_BYTES = 1024L * 1024
 
         private fun serverKey(song: Song) = "server:${song.file}"
@@ -179,6 +214,6 @@ class SongAudio(context: Context, private val site: String, private val songs: S
             if (song.onServer) appendQueryParameter("server", "1")
         }.build()
 
-        fun songOf(uri: Uri) = Song(uri.getQueryParameter("file"), uri.getQueryParameter("video"), uri.getQueryParameter("server") != null)
+        private fun songOf(uri: Uri) = Song(uri.getQueryParameter("file"), uri.getQueryParameter("video"), uri.getQueryParameter("server") != null)
     }
 }

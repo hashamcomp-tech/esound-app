@@ -17,12 +17,12 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         val openApp = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        session = MediaSession.Builder(this, (application as ESoundApp).site.player.remote).setSessionActivity(openApp).build()
+        session = MediaSession.Builder(this, (application as ESoundApp).player.player).setSessionActivity(openApp).build()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
 
-    // The player stays: the page still needs it when this service is gone
+    // The player belongs to the app, and stays when this service is gone
     override fun onDestroy() {
         session?.release()
         session = null

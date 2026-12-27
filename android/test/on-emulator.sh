@@ -17,6 +17,9 @@ token=$(curl -sf $site/api/auth/signup -H 'Content-Type: application/json' \
   -d '{"username":"listener","email":"listener@example.com","password":"secret123"}' | grep -oE '"token":"[^"]+"' | cut -d'"' -f4)
 curl -sf $site/api/upload -H "Authorization: Bearer $token" -F title=Uploaded -F artist=Someone -F duration=60 \
   -F audio=@app/src/androidTest/assets/song.m4a > /dev/null || { echo "Could not fill the website"; exit 1; }
+curl -sf $site/api/auth/signup -H 'Content-Type: application/json' \
+  -d '{"username":"collector","email":"collector@example.com","password":"secret123"}' > /dev/null
+node test/fill-website.js "$data" collector app/src/androidTest/assets/song.m4a || { echo "Could not fill the website"; exit 1; }
 adb reverse tcp:3123 tcp:3123
 
 adb logcat -c
@@ -35,6 +38,8 @@ run() {
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 run xyz.imbex.esound.YtdlpTest
+run xyz.imbex.esound.BigLibraryTest
+adb shell pm clear xyz.imbex.esound.debug > /dev/null
 run xyz.imbex.esound.PhoneTest
 if [ $failed = 0 ]; then
   adb reverse --remove tcp:3123

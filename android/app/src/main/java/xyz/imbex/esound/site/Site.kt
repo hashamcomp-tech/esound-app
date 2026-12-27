@@ -31,16 +31,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 import xyz.imbex.esound.ESoundApp
 import xyz.imbex.esound.data.Song
-import xyz.imbex.esound.playback.PhonePlayer
+import xyz.imbex.esound.data.Track
 import xyz.imbex.esound.playback.PlaybackService
 import xyz.imbex.esound.playback.SongKeeper
 
 /**
  * The eSound website, running in the app. assets/phone.js links the page to the
- * phone: it sends the messages that [receive] handles.
- *
- * The page belongs to the app and not to the screen, because it decides which
- * song comes next. So it goes on when the screen is closed and music is playing.
+ * phone: it sends the messages that [receive] handles. The page only shows what
+ * [xyz.imbex.esound.playback.PhonePlayer] plays and passes on what is tapped.
  */
 class Site(private val app: ESoundApp, private val address: String) {
     private val context = MutableContextWrapper(app)
@@ -54,14 +52,15 @@ class Site(private val app: ESoundApp, private val address: String) {
     /** Called with true when the page can't be reached, and with false when it is loading again. */
     var onUnreachable: (Boolean) -> Unit = {}
 
-    val player: PhonePlayer = PhonePlayer(
-        app,
-        app.audio,
-        onState = ::send,
-        onAction = { action, position -> send(message("action").put("action", action).put("position", position)) },
-    )
-    private val keeper = SongKeeper(app.scope, app.songs, app.audio, mayLoad = { !player.needsNetwork }) { file, kept ->
+    private val keeper = SongKeeper(app.scope, app.songs, app.audio, mayLoad = { !app.player.needsNetwork }) { file, kept ->
         send(message("keeping").put("file", file).put("done", kept))
+    }
+
+    init {
+        app.player.onChange = { sendPlayer() }
+        app.player.onProblem = { track, reason, skipped ->
+            send(message("problem").put("title", track.title).put("reason", reason).put("skipped", skipped))
+        }
     }
 
     /** Puts the page on the screen of [activity]. */
@@ -107,8 +106,6 @@ class Site(private val app: ESoundApp, private val address: String) {
         this.view = view
         view.setBackgroundColor(Color.TRANSPARENT)
         view.overScrollMode = WebView.OVER_SCROLL_NEVER
-        // The page has to go on choosing songs while it can't be seen
-        view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
         view.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -133,8 +130,8 @@ class Site(private val app: ESoundApp, private val address: String) {
     private fun receive(message: JSONObject) {
         when (message.getString("type")) {
             "hello" -> {
-                player.pause() // A new page doesn't know what was playing
                 sendKept()
+                sendPlayer() // The music goes on when the page is opened again
                 passOnShared()
             }
             "songs" -> {
@@ -145,22 +142,35 @@ class Site(private val app: ESoundApp, private val address: String) {
                 )
                 sendKept()
             }
-            "load" -> {
+            "play" -> {
                 connect()
-                player.load(message, songIn(message))
+                app.player.play(
+                    message.getJSONArray("tracks").objects().map(Track::from),
+                    message.getInt("index"),
+                    message.getString("source"),
+                )
             }
+            "resume" -> {
+                connect()
+                app.player.resume()
+            }
+            "pause" -> app.player.pause()
+            "next" -> app.player.next()
+            "previous" -> app.player.previous()
+            "seek" -> app.player.seekTo(message.getDouble("position"))
+            "volume" -> app.player.setVolume(message.getDouble("volume"))
+            "shuffle" -> app.player.setShuffle(message.getBoolean("on"))
+            "sync" -> app.player.sync(message.getString("source"), message.getJSONArray("tracks").objects().map(Track::from))
+            "unqueue" -> app.player.remove(message.getString("track"))
             "keep" -> keeper.keep(message.getJSONArray("files").let { files -> List(files.length()) { files.getString(it) } })
             "save" -> app.scope.launch { answer(message, JSONObject().put("ok", keeper.keepNow(message.getString("file")))) }
-            "prepare" -> app.scope.launch { answer(message, JSONObject().put("ok", keeper.prepare(songIn(message)))) }
             "forget" -> keeper.forget(message.getString("file"))
             "oldLibrary" -> answer(message, app.oldLibrary.read())
             "oldLibraryMoved" -> app.oldLibrary.delete()
-            else -> player.handle(message)
         }
     }
 
-    private fun songIn(message: JSONObject): Song =
-        message.textOrNull("file")?.let(app.songs::find) ?: Song(null, message.getString("video"))
+    private fun sendPlayer() = send(app.player.describe().put("type", "player"))
 
     private fun sendKept() = send(message("kept").put("files", JSONArray(app.songs.kept())))
 
@@ -219,7 +229,6 @@ class Site(private val app: ESoundApp, private val address: String) {
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
             Log.w(TAG, "The page stopped (crashed: ${detail.didCrash()})")
             page = null
-            player.pause()
             val parent = view.parent as? ViewGroup
             parent?.removeView(view)
             view.destroy()

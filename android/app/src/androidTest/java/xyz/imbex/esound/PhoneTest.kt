@@ -28,13 +28,7 @@ class PhoneTest {
     fun usesTheAccountAndPlaysOnThePhone() {
         fillOldLibrary()
         ActivityScenario.launch(MainActivity::class.java).use {
-            phone.waitForPage("the website", 60, "document.getElementById('login-btn')")
-            phone.picture("sign-in")
-            phone.page(
-                """document.getElementById('login-username').value = 'listener';
-                document.getElementById('login-password').value = 'secret123';
-                document.getElementById('login-btn').click()""",
-            )
+            phone.signIn("listener")
 
             // The songs of version 1 join those of the account, and all get kept on the phone
             phone.waitForPage("the whole library", 60, "state.songs.map(s => s.title).join() === 'Old two,Old one,Uploaded'")
@@ -82,6 +76,10 @@ class PhoneTest {
             phone.waitForSong("Found one")
             phone.page("seekTo(57)")
             phone.waitForSong("Found two", "the song after a broken one", 60)
+
+            // The player doesn't need the page
+            phone.page("location.reload()")
+            phone.waitForPage("the reloaded page to show the song", 20, "state.isPlaying && state.currentSong.title === 'Found two' && !DOM.player.bar.classList.contains('hidden-player')")
             for (view in listOf("foryou", "search", "download", "settings")) {
                 phone.page("switchView('$view')")
                 phone.picture(view)
@@ -91,8 +89,10 @@ class PhoneTest {
         // The screen is gone, and the music goes on
         phone.page("seekTo(57)")
         phone.waitForSong("Found three", "the next song without a screen")
+        phone.page("seekTo(57)")
+        phone.waitForSong("Similar one", "a recommended song after the last one")
         ActivityScenario.launch(MainActivity::class.java).use {
-            phone.waitForPage("the same page again", 10, "state.isPlaying && state.currentSong.title === 'Found three'")
+            phone.waitForPage("the same page again", 10, "state.isPlaying && state.currentSong.title === 'Similar one'")
             phone.page("deleteSong(state.songs.find(s => s.title === 'Old two').id)")
             phone.waitForPage("the deleted song to go", 10, "state.songs.length === 2")
             phone.waitFor("its file to go", 5) { !app.songs.audioFile(TWO).exists() }

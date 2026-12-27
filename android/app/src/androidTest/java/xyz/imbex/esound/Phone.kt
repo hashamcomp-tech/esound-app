@@ -31,6 +31,15 @@ class Phone {
         return result
     }
 
+    fun signIn(name: String) {
+        waitForPage("the website", 60, "document.getElementById('login-btn')")
+        page(
+            """document.getElementById('login-username').value = '$name';
+            document.getElementById('login-password').value = 'secret123';
+            document.getElementById('login-btn').click()""",
+        )
+    }
+
     fun waitForPage(what: String, seconds: Int = 20, condition: String) =
         waitFor(what, seconds) { page("(() => { try { return Boolean($condition) } catch { return false } })()") == "true" }
 
@@ -65,7 +74,7 @@ class Phone {
     }
 
     private companion object {
-        const val PAGE_STATE = "JSON.stringify([location.href, document.hidden, state.songs.map(s => s.title), state.currentSong, " +
-            "state.isPlaying, state.audio.paused, state.audio.currentTime, state.audio.duration, state.retry, [...keptSongs]])"
+        const val PAGE_STATE = "JSON.stringify([location.href, document.hidden, state.songs.slice(0, 5).map(s => s.title), state.currentSong, " +
+            "state.isPlaying, state.audio.paused, state.audio.currentTime, state.audio.duration, [...keptSongs].slice(0, 5), document.getElementById('toast-container').textContent])"
     }
 }

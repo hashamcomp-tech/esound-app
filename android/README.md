@@ -1,12 +1,13 @@
 # eSound for Android
 
-The eSound website as an app. It shows the real website (https://music.imbex.xyz), so the account, the library and every page are the same, and a change to the website reaches the app without an update. What the app does itself is sound and downloads:
+The eSound website as an app. It shows the real website (https://music.imbex.xyz), so the account, the library and every page are the same, and a change to the website reaches the app without an update. Playing is the app's own, and needs neither the page nor the server:
 
-- **`assets/phone.js`** runs in the page before the website's own scripts. It replaces the browser's audio player, lock screen controls and audio cache with ones that pass the work to the phone. It relies on a few names in `public/app.js`, listed at its top, so check it when those change.
-- **`site/Site.kt`** holds the page and handles its messages. The page picks the next song, so it goes on running when the screen is closed and music is playing.
-- **Audio** comes from the phone's own copy, or else the eSound server's, or else YouTube (`playback/SongAudio.kt`). YouTube songs are found by `yt-dlp`, which runs on the phone through [youtubedl-android](https://github.com/yausername/youtubedl-android) (`youtube/AudioFinder.kt`). It first tries without JavaScript, which is much faster, then in full.
+- **`playback/PhonePlayer.kt`** has the queue, and plays on with the phone locked or the app's screen closed. For You and Discover go on with songs that YouTube Music recommends (`youtube/YouTubeMusic.kt`).
+- **`assets/phone.js`** runs in the page before the website's own scripts. It passes what is tapped to the app's player and shows what that is playing. It relies on names in `public/app.js`, listed at its top, so check it when those change.
+- **`site/Site.kt`** holds the page and handles its messages.
+- **Audio** comes from the phone's own copy, or else straight from YouTube (`playback/SongAudio.kt`). The eSound server is the last resort for playing. YouTube songs are found by `yt-dlp`, which runs on the phone through [youtubedl-android](https://github.com/yausername/youtubedl-android) (`youtube/AudioFinder.kt`). It first tries without JavaScript, which is much faster, then in full.
 - **When YouTube changes** and songs stop loading, the app fetches a newer `yt-dlp` from its GitHub releases by itself, and checks once a day (`youtube/YtdlpUpdater.kt`).
-- **Saved songs** are kept in the app's own storage and play without internet. Uninstalling the app deletes them.
+- **Saved songs** are kept in the app's own storage and play without internet. They are copied from the server where it has them. Uninstalling the app deletes them.
 - **Version 1** had no account. Its songs, playlists and history are moved into the account of the first person who signs in (`data/OldLibrary.kt`).
 
 ## Build

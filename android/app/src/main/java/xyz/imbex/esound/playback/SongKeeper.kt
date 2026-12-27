@@ -3,14 +3,11 @@ package xyz.imbex.esound.playback
 import android.util.Log
 import java.io.File
 import java.io.IOException
-import java.io.OutputStream
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import xyz.imbex.esound.data.Song
 import xyz.imbex.esound.data.Songs
@@ -18,7 +15,8 @@ import xyz.imbex.esound.data.Songs
 /**
  * Keeps songs on the phone, one after the other. Use it on the main thread.
  *
- * [mayLoad] is false while a download would make the music stutter.
+ * [mayLoad] is false while a download would slow down the music. It is asked on
+ * several threads.
  * [onChange] hears when a song starts to load (false) and when it is kept (true).
  */
 class SongKeeper(
@@ -34,7 +32,6 @@ class SongKeeper(
     private var currentForgotten = false
     private val urgent = LinkedHashMap<String, CompletableDeferred<Boolean>>()
     private val gaveUp = mutableSetOf<String>()
-    private val preparing = Mutex()
 
     /** Replaces the list of songs to keep. */
     fun keep(files: List<String>) {
@@ -49,20 +46,6 @@ class SongKeeper(
         val result = urgent.getOrPut(file) { CompletableDeferred() }
         work()
         return result.await()
-    }
-
-    /** Loads a song that will be played next, without keeping it for good. */
-    suspend fun prepare(song: Song): Boolean = songs.isKept(song) || preparing.withLock {
-        withContext(Dispatchers.IO) {
-            try {
-                audio.copy(song, Nowhere)
-                true
-            } catch (e: IOException) {
-                Log.w(TAG, "Could not get ${song.key} ready", e)
-                audio.reject(song)
-                false
-            }
-        }
     }
 
     fun forget(file: String) {
@@ -100,7 +83,7 @@ class SongKeeper(
         val part = File(file.path + ".part")
         repeat(attempts) { attempt ->
             try {
-                part.outputStream().use { out -> audio.copy(song, out, startOver = { out.channel.truncate(0) }) }
+                part.outputStream().use { out -> audio.copy(song, out, mayLoad, startOver = { out.channel.truncate(0) }) }
                 if (part.renameTo(file)) return true
             } catch (e: IOException) {
                 Log.w(TAG, "Could not keep ${song.key}, attempt ${attempt + 1}", e)
@@ -109,12 +92,6 @@ class SongKeeper(
         }
         part.delete()
         return false
-    }
-
-    private object Nowhere : OutputStream() {
-        override fun write(b: Int) = Unit
-
-        override fun write(b: ByteArray, off: Int, len: Int) = Unit
     }
 
     private companion object {
