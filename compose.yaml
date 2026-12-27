@@ -20,9 +20,10 @@ services:
     command: tunnel --no-autoupdate run
     environment:
       - TUNNEL_TOKEN
-    # Share eSound's network, so http://localhost:3000 means eSound here too and
-    # the tunnel's settings at Cloudflare are the same wherever it runs.
-    network_mode: service:esound
+    # Use the computer's own network, so http://localhost:3000 means eSound here
+    # too and the tunnel's settings at Cloudflare are the same wherever it runs.
+    # Sharing eSound's network instead cuts the tunnel off when eSound restarts.
+    network_mode: host
 
 volumes:
   esound-data:
