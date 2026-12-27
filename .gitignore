@@ -13,3 +13,5 @@ cookies.txt
 esound.db.before-import-*
 .tunnel-token
 .domain
+.home-key
+.home-worker.json*

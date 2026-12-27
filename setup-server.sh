@@ -4,6 +4,8 @@
 #
 #   sudo bash setup-server.sh           Install eSound, start it and keep it updated
 #   sudo bash setup-server.sh tunnel    Connect it to your own domain
+#   sudo bash setup-server.sh home      Show the key for setup-home.sh, which makes
+#                                       a Mac fetch the songs YouTube blocks here
 #
 # Nothing is opened to the internet: eSound listens on the server itself, and
 # visitors arrive through the Cloudflare tunnel.
@@ -104,9 +106,15 @@ connect_tunnel() {
     echo "Connected. Cloudflare should show the tunnel as Healthy within a minute."
 }
 
+show_home_key() {
+    cd "$DIR"
+    docker compose exec -T -u node esound node scripts/home-key.js
+}
+
 case "${1:-install}" in
     install) install_esound ;;
     update)  update_esound ;;
     tunnel)  connect_tunnel ;;
-    *)       echo "Usage: sudo bash setup-server.sh [tunnel|update]"; exit 1 ;;
+    home)    show_home_key ;;
+    *)       echo "Usage: sudo bash setup-server.sh [tunnel|home|update]"; exit 1 ;;
 esac
