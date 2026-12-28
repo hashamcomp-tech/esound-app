@@ -112,7 +112,7 @@ class PhoneTest {
         ActivityScenario.launch<MainActivity>(share).use {
             phone.tapButton("Save this song")
             phone.waitFor("the shared song", 20) { "Similar one" in phone.titles }
-            phone.waitFor("its file", 30) { app.songs.isKept("ggggggggggg") }
+            phone.waitFor("its file", 90) { app.songs.isKept("ggggggggggg") }
             assertTrue(app.recording.contentEquals(app.songs.file("ggggggggggg").readBytes()))
         }
 

@@ -33,6 +33,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -57,6 +58,13 @@ fun AppScreen(model: AppViewModel) {
     val snackbar = remember { SnackbarHostState() }
     val tabState = rememberSaveableStateHolder()
     LaunchedEffect(Unit) { model.messages.collectLatest { snackbar.showSnackbar(it) } }
+    // Songs saved on the website show up while the app is open
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000)
+            model.refreshIfOld()
+        }
+    }
 
     BackHandler(enabled = model.tab != Tab.LIBRARY) { model.tab = Tab.LIBRARY }
 

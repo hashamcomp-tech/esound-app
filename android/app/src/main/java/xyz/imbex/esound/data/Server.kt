@@ -2,7 +2,9 @@ package xyz.imbex.esound.data
 
 import java.io.IOException
 import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -16,9 +18,11 @@ class ServerRefusal(val code: Int, message: String) : IOException(message)
 
 /**
  * The eSound server, which keeps accounts, the list of saved songs, playlists
- * and the list of played songs. Audio, search and recommendations don't use it.
+ * and the list of played songs, and gives the audio of songs that the phone
+ * doesn't have.
  */
 class Server(private val http: OkHttpClient, private val address: String, private val account: Account) {
+    private val patient = http.newBuilder().readTimeout(90, TimeUnit.SECONDS).build()
 
     /** Signs in with a name or email address. */
     suspend fun signIn(name: String, password: String) =
@@ -61,6 +65,9 @@ class Server(private val http: OkHttpClient, private val address: String, privat
 
     suspend fun remove(track: Track, playlist: Playlist) = call("DELETE", "playlists/${encode(playlist.id)}/songs/${encode(track.id)}")
 
+    /** Where the server streams a song that isn't saved, through itself or the computer at home. Blocks. */
+    fun streamPath(video: String): String = runBlocking { call("GET", "stream-url?url=${encode("https://www.youtube.com/watch?v=$video")}") }.getString("streamUrl")
+
     suspend fun recent(): List<Track> = recent(call("GET", "search-history"))
 
     suspend fun addRecent(track: Track): List<Track> {
@@ -81,9 +88,11 @@ class Server(private val http: OkHttpClient, private val address: String, privat
 
     private suspend fun call(method: String, path: String, body: JSONObject? = null): JSONObject = withContext(Dispatchers.IO) {
         val user = account.user.value
+        // The server may first have to get the song from YouTube, or from the computer at home
+        val client = if (path.startsWith("stream-url")) patient else http
         val request = Request.Builder().url("$address/api/$path").method(method, body?.toString()?.toRequestBody(JSON))
         if (user != null) request.header("Authorization", "Bearer ${user.token}")
-        http.newCall(request.build()).execute().use { response ->
+        client.newCall(request.build()).execute().use { response ->
             val text = response.body.string()
             val answer = try {
                 JSONObject(text)

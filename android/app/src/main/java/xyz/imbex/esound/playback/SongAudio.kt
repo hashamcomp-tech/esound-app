@@ -2,6 +2,7 @@ package xyz.imbex.esound.playback
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.core.net.toUri
 import androidx.media3.common.C
@@ -10,7 +11,6 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.FileDataSource
-import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.CacheDataSource
@@ -19,19 +19,24 @@ import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import java.io.File
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.io.OutputStream
+import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import xyz.imbex.esound.data.PhoneSongs
 import xyz.imbex.esound.data.Track
 import xyz.imbex.esound.youtube.AudioFinder
 import xyz.imbex.esound.youtube.AudioLocation
+import xyz.imbex.esound.youtube.DirectLookup
 
 /**
- * The audio of songs, for playing and for keeping: from its file on this phone,
- * or else straight from YouTube. Songs saved in the account are the exception: the
- * server already has their files, so they come from there the first time. If it
- * doesn't have one, YouTube is next.
+ * The audio of songs, for playing and for keeping. It comes from the song's file
+ * on this phone, or else from the eSound server, the same way the website gets
+ * it: the server's own copy, or what the server gets from YouTube, itself or
+ * through the computer at home. Only when the server can't give a song does the
+ * phone ask YouTube itself.
  *
  * What comes over the internet stays in a cache for a while, so playing a song
  * again, or keeping it after playing it, doesn't load it twice.
@@ -43,13 +48,16 @@ class SongAudio(
     private val songs: PhoneSongs,
     private val finder: AudioFinder,
     client: OkHttpClient,
+    /** Asks the server where a song that isn't saved can be streamed, and returns that path. */
+    private val streamPathOf: (video: String) -> String,
 ) : DataSource.Factory {
-    private enum class Place { PHONE, SERVER, YOUTUBE }
+    private enum class Place { PHONE, SERVER_COPY, SERVER_FETCH, SERVER_STREAM, YOUTUBE }
 
     // The places have different files of the same song, so a song goes on from where it started.
     private val playingFrom = ConcurrentHashMap<String, Place>()
-    // Songs whose file the server didn't give
-    private val notOnServer = ConcurrentHashMap.newKeySet<String>()
+    // Places that didn't give a song lately
+    private val failed = ConcurrentHashMap<String, Set<Place>>()
+    private val streamPaths = ConcurrentHashMap<String, Pair<String, Long>>()
     // YouTube has each song in several formats. A half-loaded song has to go on in the same one.
     private val formats = context.getSharedPreferences("audio_formats", Context.MODE_PRIVATE)
     private val cache = SimpleCache(
@@ -58,48 +66,44 @@ class SongAudio(
         StandaloneDatabaseProvider(context),
     )
     private val http = OkHttpDataSource.Factory(client)
-    private val uploaded = CacheDataSource.Factory()
-        .setCache(cache)
-        .setCacheKeyFactory { "server:${it.uri.fileName}" }
-        .setUpstreamDataSourceFactory(
-            ResolvingDataSource.Factory(http) { it.withUri("$server/audio/${Uri.encode(it.uri.fileName)}".toUri()) },
-        )
-    private val youTube = CacheDataSource.Factory()
-        .setCache(cache)
-        .setCacheKeyFactory { it.uri.key }
-        .setUpstreamDataSourceFactory { YouTubeSource(http.createDataSource(), finder, { it.key }, ::locate) }
+    // The server answers once it has the song, which can take a while when the computer at home fetches it
+    private val patient = OkHttpDataSource.Factory(client.newBuilder().readTimeout(SERVER_WAIT_S, TimeUnit.SECONDS).build())
+
+    private fun cached(key: (Uri) -> String, upstream: DataSource.Factory) =
+        CacheDataSource.Factory().setCache(cache).setCacheKeyFactory { key(it.uri) }.setUpstreamDataSourceFactory(upstream)
+
+    private val factories = mapOf(
+        Place.PHONE to DataSource.Factory { FileDataSource() },
+        Place.SERVER_COPY to cached({ "server:${it.fileName}" }, ResolvingDataSource.Factory(http) {
+            it.withUri("$server/audio/${Uri.encode(it.uri.fileName)}".toUri())
+        }),
+        Place.SERVER_FETCH to cached({ "live:${it.fileName}" }, ResolvingDataSource.Factory(patient) {
+            it.withUri("$server/audio/live/${Uri.encode(it.uri.fileName)}".toUri())
+        }),
+        Place.SERVER_STREAM to cached({ "stream:${it.key}" }, ResolvingDataSource.Factory(patient) {
+            it.withUri("$server${streamPath(it.uri.key)}".toUri())
+        }),
+        Place.YOUTUBE to cached({ it.key }) { YouTubeSource(http.createDataSource(), finder, { it.key }, ::locate) },
+    )
 
     override fun createDataSource(): DataSource = SongDataSource()
 
-    /** Call when a song's audio didn't load, so that the next try looks it up again. */
+    /** Call when a song's audio didn't load, so that the next try goes elsewhere. */
     fun reject(track: Track) {
-        when (playingFrom.remove(track.key)) {
-            Place.PHONE, null -> Unit
-            Place.SERVER -> notOnServer += track.key
-            Place.YOUTUBE -> track.video?.let(finder::reject)
-        }
+        val place = playingFrom.remove(track.key) ?: return
+        if (place == Place.PHONE) return
+        failed.merge(track.key, setOf(place), Set<Place>::plus)
+        if (place == Place.YOUTUBE) track.video?.let(finder::reject)
+        if (place == Place.SERVER_STREAM) streamPaths.remove(track.key)
     }
 
     /** Writes a song's whole audio to [out]. Waits while [mayLoad] is false. */
     fun copy(track: Track, out: OutputStream, mayLoad: () -> Boolean) {
-        val uri = uriOf(track)
-        val place = placeOf(uri)
-        try {
-            copy(uri, place, out, mayLoad)
-        } catch (e: HttpDataSource.InvalidResponseCodeException) {
-            // Refused before anything was written
-            if (place != Place.SERVER || track.video == null) throw e
-            notOnServer += track.key
-            copy(uri, Place.YOUTUBE, out, mayLoad)
-        }
-    }
-
-    private fun copy(uri: Uri, place: Place, out: OutputStream, mayLoad: () -> Boolean) {
-        val source = (if (place == Place.SERVER) uploaded else youTube).createDataSource()
+        val source = SongDataSource(keeping = true)
         val buffer = ByteArray(64 * 1024)
         var copied = 0L
         try {
-            val size = source.open(DataSpec(uri))
+            val size = source.open(DataSpec(uriOf(track)))
             while (true) {
                 while (!mayLoad()) Thread.sleep(250)
                 val read = source.read(buffer, 0, buffer.size)
@@ -113,11 +117,23 @@ class SongAudio(
         }
     }
 
-    /** Where a song that isn't on this phone comes from. */
-    private fun placeOf(uri: Uri) = when {
-        uri.fileName == null -> Place.YOUTUBE
-        uri.isUpload || uri.key !in notOnServer -> Place.SERVER
-        else -> Place.YOUTUBE
+    private fun streamPath(video: String): String {
+        val now = System.currentTimeMillis()
+        streamPaths[video]?.let { (path, at) -> if (now - at < TICKET_MS) return path }
+        return streamPathOf(video).also { streamPaths[video] = it to now }
+    }
+
+    /** Where a song can come from, best first. */
+    private fun placesOf(uri: Uri, keeping: Boolean): List<Place> {
+        val key = uri.key
+        if (!keeping && songs.isKept(key)) return listOf(Place.PHONE)
+        val all = when {
+            uri.fileName != null && uri.isUpload -> listOf(Place.SERVER_COPY)
+            uri.fileName != null -> listOf(Place.SERVER_COPY, Place.SERVER_FETCH, Place.YOUTUBE)
+            else -> listOf(Place.SERVER_STREAM, Place.YOUTUBE)
+        }
+        val bad = failed[key].orEmpty()
+        return all.filter { it !in bad }.ifEmpty { failed.remove(key); all }
     }
 
     private fun locate(video: String): AudioLocation {
@@ -133,24 +149,34 @@ class SongAudio(
         return location
     }
 
-    private inner class SongDataSource : DataSource {
-        private val sources = mapOf(
-            Place.PHONE to FileDataSource(),
-            Place.SERVER to uploaded.createDataSource(),
-            Place.YOUTUBE to youTube.createDataSource(),
-        )
+    private inner class SongDataSource(private val keeping: Boolean = false) : DataSource {
+        private val sources = factories.mapValues { it.value.createDataSource() }
         private var current: DataSource? = null
 
         override fun open(dataSpec: DataSpec): Long {
             val key = dataSpec.uri.key
-            val place = playingFrom[key]?.takeIf { dataSpec.position > 0 } ?: when {
-                songs.isKept(key) -> Place.PHONE
-                else -> placeOf(dataSpec.uri)
+            val started = playingFrom[key]?.takeIf { dataSpec.position > 0 }
+            if (started != null) return openAt(started, dataSpec)
+            var problem: IOException? = null
+            for (place in placesOf(dataSpec.uri, keeping)) {
+                try {
+                    return openAt(place, dataSpec).also { playingFrom[key] = place }
+                } catch (e: IOException) {
+                    if (e is InterruptedIOException && e !is SocketTimeoutException) throw e // Another song was picked
+                    Log.i(TAG, "$key didn't come from $place: ${e.message}")
+                    current?.close()
+                    if (place != Place.PHONE) failed.merge(key, setOf(place), Set<Place>::plus)
+                    // YouTube's refusal is told to the person, who can then play the song in YouTube's player
+                    problem = if (e is DirectLookup.NotTrusted || problem !is DirectLookup.NotTrusted) e else problem
+                }
             }
-            playingFrom[key] = place
+            throw problem ?: IOException("No place has this song")
+        }
+
+        private fun openAt(place: Place, dataSpec: DataSpec): Long {
             val source = sources.getValue(place)
             current = source
-            return source.open(if (place == Place.PHONE) dataSpec.withUri(songs.file(key).toUri()) else dataSpec)
+            return source.open(if (place == Place.PHONE) dataSpec.withUri(songs.file(dataSpec.uri.key).toUri()) else dataSpec)
         }
 
         override fun read(buffer: ByteArray, offset: Int, length: Int) = current!!.read(buffer, offset, length)
@@ -159,7 +185,9 @@ class SongAudio(
 
         override fun getResponseHeaders(): Map<String, List<String>> = current?.responseHeaders.orEmpty()
 
-        override fun addTransferListener(transferListener: TransferListener) = sources.values.forEach { it.addTransferListener(transferListener) }
+        override fun addTransferListener(transferListener: TransferListener) {
+            sources.values.forEach { it.addTransferListener(transferListener) }
+        }
 
         override fun close() {
             current?.close()
@@ -168,7 +196,10 @@ class SongAudio(
     }
 
     companion object {
+        private const val TAG = "SongAudio"
         private const val CACHE_BYTES = 512L * 1024 * 1024
+        private const val SERVER_WAIT_S = 90L
+        private const val TICKET_MS = 5 * 3_600_000L
 
         fun uriOf(track: Track): Uri = Uri.Builder().scheme("esound").authority("song").appendQueryParameter("key", track.key).apply {
             if (track.file != null) appendQueryParameter("file", track.file)

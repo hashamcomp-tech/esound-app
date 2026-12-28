@@ -56,6 +56,9 @@ class TestApp : ESoundApp() {
             "longBylineText": {"runs": [{"text": "Someone"}]}, "lengthText": {"runs": [{"text": "1:00"}]}}}"""
     } }
 
+    // The server of the tests can't reach YouTube, so the phone's own way is tested instead
+    override fun streamPath(video: String): String = throw IOException("The test server doesn't stream")
+
     override val finder = object : AudioFinder {
         override fun find(id: String, format: String?): AudioLocation {
             lookedUp += id
