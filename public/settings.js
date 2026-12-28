@@ -34,7 +34,8 @@ async function openSettings() {
     document.getElementById('settings-email').textContent = auth.user?.email || 'None';
     if ('caches' in window) await loadLocalDownloads();
     renderSettings();
-    await loadCloudSettings();
+    renderPrivacySettings();
+    await Promise.all([loadCloudSettings(), loadPrivacy()]);
 }
 
 async function loadCloudSettings() {

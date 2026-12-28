@@ -1866,3 +1866,56 @@ input[type=range]:focus {
 .switch:focus-visible { outline: 2px solid var(--accent-hover); outline-offset: 2px; }
 .switch:disabled { opacity: 0.45; cursor: default; }
 @media (prefers-reduced-motion: reduce) { .switch, .switch::after { transition: none; } }
+
+/* ─── Terms, privacy and analytics ────────────────────────────────────────── */
+
+.terms-check { display: flex; gap: 10px; align-items: flex-start; font-size: 0.82rem; line-height: 1.45; color: var(--text-primary); cursor: pointer; }
+.terms-check input { flex-shrink: 0; width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+.terms-check a, .privacy-card a, .settings-terms a, .usage-table a { color: var(--accent); }
+
+.setting-select {
+  flex-shrink: 0;
+  background: var(--bg-input);
+  color: var(--text-primary);
+  border: 1px solid var(--border-hover);
+  border-radius: var(--radius-sm);
+  padding: 8px;
+  font: inherit;
+  font-size: 0.9rem;
+}
+.setting-select:disabled { opacity: 0.45; }
+.settings-terms { margin: 16px 0 0; font-size: 0.85rem; }
+
+.privacy-card { max-width: 420px; max-height: 100%; overflow-y: auto; padding: 24px; font-size: 0.9rem; line-height: 1.5; outline: none; }
+.privacy-card h3 { margin: 0 0 12px; font-size: 1.1rem; }
+.privacy-card p { margin: 0 0 12px; }
+.privacy-card ul { margin: 0 0 12px; padding-left: 20px; }
+.privacy-card .hidden { display: none; }
+.privacy-card .primary-btn { width: 100%; color: var(--bg-primary); }
+.privacy-card .auth-error { margin: 12px 0 0; }
+.quiet-btn {
+  width: 100%;
+  margin-top: 8px;
+  padding: 12px;
+  background: none;
+  color: var(--text-primary);
+  border: 1px solid var(--border-hover);
+  border-radius: var(--radius-full);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+.quiet-btn:hover { background: var(--bg-card-hover); }
+.quiet-btn:disabled { opacity: 0.5; }
+
+.usage-section { margin-bottom: 32px; }
+.usage-section h2 { font-size: 1rem; font-weight: 600; margin: 0 0 12px; }
+.usage-totals { display: flex; flex-wrap: wrap; gap: 12px 40px; margin: 0 0 32px; }
+.usage-totals dt { font-size: 0.85rem; color: #9a97ad; }
+.usage-totals dd { margin: 0; font-size: 1.6rem; font-weight: 600; }
+.usage-scroll { overflow-x: auto; }
+.usage-table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+.usage-table th { text-align: left; font-weight: 500; color: #9a97ad; }
+.usage-table th, .usage-table td { padding: 10px 16px 10px 0; border-bottom: 1px solid var(--border-hover); vertical-align: top; }
+.usage-table td { min-width: 90px; overflow-wrap: anywhere; }
+.usage-note { color: #9a97ad; font-size: 0.88rem; }
