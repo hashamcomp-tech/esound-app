@@ -33,10 +33,9 @@ import xyz.imbex.esound.youtube.DirectLookup
 
 /**
  * The audio of songs, for playing and for keeping. It comes from the song's file
- * on this phone, or else from the eSound server, the same way the website gets
- * it: the server's own copy, or what the server gets from YouTube, itself or
- * through the computer at home. Only when the server can't give a song does the
- * phone ask YouTube itself.
+ * on this phone, the server's copy, or YouTube, asked by the phone itself. When
+ * YouTube refuses the phone, the eSound server gets the song the way the website
+ * does: from YouTube itself, or through the computer at home.
  *
  * What comes over the internet stays in a cache for a while, so playing a song
  * again, or keeping it after playing it, doesn't load it twice.
@@ -129,8 +128,10 @@ class SongAudio(
         if (!keeping && songs.isKept(key)) return listOf(Place.PHONE)
         val all = when {
             uri.fileName != null && uri.isUpload -> listOf(Place.SERVER_COPY)
-            uri.fileName != null -> listOf(Place.SERVER_COPY, Place.SERVER_FETCH, Place.YOUTUBE)
-            else -> listOf(Place.SERVER_STREAM, Place.YOUTUBE)
+            // The server's copy is a file that is already there. Getting a song from YouTube through the
+            // computer at home takes longest, so the phone tries YouTube itself first.
+            uri.fileName != null -> listOf(Place.SERVER_COPY, Place.YOUTUBE, Place.SERVER_FETCH)
+            else -> listOf(Place.YOUTUBE, Place.SERVER_STREAM)
         }
         val bad = failed[key].orEmpty()
         return all.filter { it !in bad }.ifEmpty { failed.remove(key); all }
