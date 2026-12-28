@@ -1,7 +1,3 @@
 <resources>
     <string name="app_name">eSound</string>
-    <string name="unreachable">Could not reach eSound. Check your internet connection.</string>
-    <string name="try_again">Try again</string>
-    <string name="old_webview">eSound needs a newer version of Android System WebView. Update it in the Play Store, then open eSound again.</string>
-    <string name="update">Update</string>
 </resources>

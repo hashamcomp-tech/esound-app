@@ -1,14 +1,15 @@
 # eSound for Android
 
-The eSound website as an app. It shows the real website (https://music.imbex.xyz), so the account, the library and every page are the same, and a change to the website reaches the app without an update. Playing is the app's own, and needs neither the page nor the server:
+eSound as an app of its own, with its own screens. It uses the accounts of the website (https://music.imbex.xyz), so both show the same songs and playlists.
 
-- **`playback/PhonePlayer.kt`** has the queue, and plays on with the phone locked or the app's screen closed. For You and Discover go on with songs that YouTube Music recommends (`youtube/YouTubeMusic.kt`).
-- **`assets/phone.js`** runs in the page before the website's own scripts. It passes what is tapped to the app's player and shows what that is playing. It relies on names in `public/app.js`, listed at its top, so check it when those change.
-- **`site/Site.kt`** holds the page and handles its messages.
-- **Audio** comes from the phone's own copy, or else straight from YouTube (`playback/SongAudio.kt`). The eSound server is the last resort for playing. YouTube songs are found with one direct request (`youtube/DirectLookup.kt`), which takes under a second and is also made ahead for the first songs of a list. When that fails, by `yt-dlp`, which runs on the phone through [youtubedl-android](https://github.com/yausername/youtubedl-android) (`youtube/AudioFinder.kt`). It first tries without JavaScript, which is much faster, then in full.
+- **The server** keeps logins, the list of saved songs, playlists and the list of played songs (`data/Server.kt`). The phone has its own copy of those lists (`data/Library.kt`), so the app opens at once and without internet.
+- **Search, suggestions and For You** ask YouTube Music from the phone (`youtube/YouTubeMusic.kt`, `youtube/Recommender.kt`).
+- **Audio** comes from the phone's own copy, or else straight from YouTube, in pieces (`playback/SongAudio.kt`, `playback/YouTubeSource.kt`). Songs saved in the account are the exception: the server already has their files, so the phone copies them from there once.
+- **Finding a song on YouTube** takes one direct request (`youtube/DirectLookup.kt`). When that fails, `yt-dlp` does it, which runs on the phone through [youtubedl-android](https://github.com/yausername/youtubedl-android) (`youtube/AudioFinder.kt`) and is much slower. When YouTube asks for a proof that this isn't a bot, the app does not try to get around that. It says so, and leaves YouTube alone for ten minutes.
+- **`playback/PhonePlayer.kt`** has the queue, and plays on with the phone locked or the app's screen closed. For You and Discover go on with recommended songs.
 - **When YouTube changes** and songs stop loading, the app fetches a newer `yt-dlp` from its GitHub releases by itself, and checks once a day (`youtube/YtdlpUpdater.kt`).
-- **Saved songs** are kept in the app's own storage and play without internet. They are copied from the server where it has them. Uninstalling the app deletes them.
-- **Version 1** had no account. Its songs, playlists and history are moved into the account of the first person who signs in (`data/OldLibrary.kt`).
+- **Saved songs** are kept in the app's own storage, by default only over Wi-Fi (`playback/SongKeeper.kt`). Uninstalling the app deletes them.
+- **Older versions:** the login of version 2, which showed the website, is taken over (`data/Account.kt`). The library of version 1, which had no account, is moved into the account of the first person who signs in (`data/OldLibrary.kt`).
 
 ## Build
 
@@ -21,6 +22,6 @@ Needs JDK 17 or newer and the Android SDK (`ANDROID_HOME`).
 
 Android only installs an update over an existing app when both are signed with the same key. Put the key's details in `keystore.properties` here (ignored by git): `storeFile`, `storePassword`, `keyAlias`, `keyPassword`. Raise `versionCode` in `app/build.gradle.kts` for each update.
 
-`test/on-emulator.sh` runs the website from this repository and uses the app with it on an emulator. GitHub runs it for every change in this folder or in `public/`.
+`test/on-emulator.sh` runs the server from this repository and uses the app with it on an emulator. GitHub runs it for every change in this folder.
 
 youtubedl-android is licensed under GPL-3.0, so a copy of this app given to others has to come with its source code under the same license.

@@ -5,6 +5,7 @@ import java.util.Properties
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
 }
 
 // The yt-dlp that ships inside the app. The app updates its own copy later, so
@@ -42,7 +43,7 @@ val signing = Properties().apply {
     if (file.exists()) file.inputStream().use { load(it) }
 }
 
-// The eSound website. Its files in ../public and phone.js have to fit together.
+// The eSound website, whose server keeps the accounts.
 val website = "https://music.imbex.xyz"
 
 // The tests run the website on the computer that runs the emulator.
@@ -59,8 +60,8 @@ android {
         applicationId = "xyz.imbex.esound"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "2.2"
+        versionCode = 6
+        versionName = "3.0"
         testInstrumentationRunner = "xyz.imbex.esound.TestRunner"
         buildConfigField("String", "YTDLP_VERSION", "\"$ytdlpVersion\"")
         buildConfigField("String", "WEBSITE", "\"$website\"")
@@ -101,7 +102,10 @@ android {
     // the folder it unpacks native libraries to.
     packaging { jniLibs { useLegacyPackaging = true } }
 
-    buildFeatures { buildConfig = true }
+    buildFeatures {
+        buildConfig = true
+        compose = true
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -115,9 +119,14 @@ androidComponents {
 }
 
 dependencies {
-    implementation(libs.activity)
+    implementation(libs.activity.compose)
     implementation(libs.core)
-    implementation(libs.webkit)
+    implementation(platform(libs.compose.bom))
+    implementation(libs.compose.ui)
+    implementation(libs.compose.material3)
+    implementation(libs.compose.icons)
+    implementation(libs.coil.compose)
+    implementation(libs.coil.network)
     implementation(libs.coroutines)
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.session)

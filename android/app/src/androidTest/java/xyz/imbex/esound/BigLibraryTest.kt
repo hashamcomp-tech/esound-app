@@ -2,7 +2,9 @@ package xyz.imbex.esound
 
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import org.junit.Assert.assertTrue
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.Direction
+import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -14,18 +16,15 @@ class BigLibraryTest {
         val phone = Phone()
         ActivityScenario.launch(MainActivity::class.java).use {
             phone.signIn("collector")
-            phone.waitForPage("the large library", 60, "state.songs.length === 460")
-            phone.waitForPage("the first kept songs", 30, "keptSongs.size > 0 || document.querySelector('.offline-sync-indicator svg')")
-            // The server's copy plays when YouTube doesn't give a song. The app
-            // gets the next song ready early, so this has to be known by then.
-            phone.app.broken = "v0000000201"
-            phone.page("[...document.querySelectorAll('#song-list .song-item')].find(row => row.querySelector('.title').textContent === 'Song 200').click()")
-            phone.waitForSong("Song 200", seconds = 20)
+            phone.waitFor("the large library", 60) { phone.titles.size == 460 }
+            phone.waitFor("the first kept songs", 40) { phone.app.songs.kept.value.isNotEmpty() }
+            assertEquals("The server has these songs", emptySet<String>(), phone.app.lookedUp)
+            phone.waitForText("Song 0")
+            repeat(5) { phone.device.findObject(By.scrollable(true)).fling(Direction.DOWN) }
             phone.picture("large-library")
-            assertTrue("It wasn't streamed from YouTube", "v0000000200" in phone.app.lookedUp)
 
-            phone.page("playFrom('library', state.songs, state.songs.findIndex(s => s.title === 'Song 201'))")
-            phone.waitForSong("Song 201", "the server's copy", 20)
+            phone.inApp { player.play(library.content.value!!.songs, 200) }
+            phone.waitForSong("Song 200", seconds = 20)
         }
     }
 }

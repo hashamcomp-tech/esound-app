@@ -23,7 +23,7 @@ class TestRunner : AndroidJUnitRunner() {
 }
 
 /**
- * The app with the website from this repository, which test/on-emulator.sh
+ * The app with the server from this repository, which test/on-emulator.sh
  * starts, and a one-minute test recording for every YouTube song.
  */
 class TestApp : ESoundApp() {
@@ -37,7 +37,7 @@ class TestApp : ESoundApp() {
 
     val recording by lazy { InstrumentationRegistry.getInstrumentation().context.assets.open("song.m4a").use { it.readBytes() } }
 
-    private val server by lazy {
+    private val youTubeAudio by lazy {
         MockWebServer().apply {
             dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest) = reply(request.getHeader("Range"))
@@ -47,16 +47,16 @@ class TestApp : ESoundApp() {
     }
 
     /** "Similar one" follows every song. */
-    override val youTube = YouTubeMusic { _, _ ->
+    override val youTube by lazy { YouTubeMusic { _, _ ->
         """{"playlistPanelVideoRenderer": {"videoId": "ggggggggggg", "title": {"runs": [{"text": "Similar one"}]},
             "longBylineText": {"runs": [{"text": "Someone"}]}, "lengthText": {"runs": [{"text": "1:00"}]}}}"""
-    }
+    } }
 
     override val finder = object : AudioFinder {
         override fun find(id: String, format: String?): AudioLocation {
             lookedUp += id
             if (id == broken) throw IOException("Broken for the test")
-            return AudioLocation(server.url("/$id").toString(), emptyMap(), "140", recording.size.toLong(), Long.MAX_VALUE)
+            return AudioLocation(youTubeAudio.url("/$id").toString(), emptyMap(), "140", recording.size.toLong(), Long.MAX_VALUE)
         }
 
         override fun prepare(id: String, format: String?) = Unit

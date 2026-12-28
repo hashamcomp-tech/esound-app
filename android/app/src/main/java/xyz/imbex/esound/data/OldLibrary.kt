@@ -4,49 +4,45 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import java.io.File
-import org.json.JSONArray
-import org.json.JSONObject
 
 /**
  * The library of version 1 of the app, which had no account. It is moved into
  * the account of the first person who signs in. The audio files stay where they
- * are: [Songs] finds them by their YouTube id.
+ * are: [PhoneSongs] finds them by their YouTube id.
  */
 class OldLibrary(private val context: Context) {
     private val file: File = context.getDatabasePath("library.db")
 
-    fun read(): JSONObject {
-        if (!file.exists()) return JSONObject().put("songs", JSONArray()).put("playlists", JSONArray()).put("recent", JSONArray())
+    class Content(val songs: List<Track>, val playlists: List<Pair<String, List<String>>>, val recent: List<Track>)
+
+    /** Oldest first. Null if there is no such library, or no longer. */
+    fun read(): Content? {
+        if (!file.exists()) return null
         return SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
             val members = db.rows("SELECT playlist_id, song_id FROM playlist_songs ORDER BY rowid") { it.getLong(0) to it.getString(1) }
                 .groupBy({ it.first }, { it.second })
-            JSONObject()
-                .put("songs", JSONArray(db.rows("SELECT * FROM songs ORDER BY added_at") { it.song() }))
-                .put(
-                    "playlists",
-                    JSONArray(
-                        db.rows("SELECT id, name FROM playlists ORDER BY id") {
-                            JSONObject().put("name", it.getString(1)).put("videos", JSONArray(members[it.getLong(0)].orEmpty()))
-                        },
-                    ),
-                )
-                .put("recent", JSONArray(db.rows("SELECT * FROM recent ORDER BY played_at") { it.song() }))
+            Content(
+                songs = db.rows("SELECT * FROM songs ORDER BY added_at") { it.song() },
+                playlists = db.rows("SELECT id, name FROM playlists ORDER BY id") { it.getString(1) to members[it.getLong(0)].orEmpty() },
+                recent = db.rows("SELECT * FROM recent ORDER BY played_at") { it.song() },
+            )
         }
     }
 
     /** Call once everything is in an account. */
     fun delete() {
         context.deleteDatabase(file.name)
-        // Covers now come from the website's own cache
+        // Covers are now loaded and cached like all others
         File(context.filesDir, "songs").listFiles { it -> it.extension == "jpg" }?.forEach { it.delete() }
     }
 
-    private fun Cursor.song(): JSONObject = JSONObject()
-        .put("video", text("id"))
-        .put("title", text("title"))
-        .put("artist", text("artist"))
-        .put("duration", getInt(getColumnIndexOrThrow("duration")))
-        .put("thumbnail", text("thumbnail"))
+    private fun Cursor.song() = Track.onYouTube(
+        video = text("id")!!,
+        title = text("title")!!,
+        artist = text("artist")!!,
+        duration = getInt(getColumnIndexOrThrow("duration")),
+        thumbnail = text("thumbnail"),
+    )
 
     private fun Cursor.text(column: String): String? = getString(getColumnIndexOrThrow(column))
 

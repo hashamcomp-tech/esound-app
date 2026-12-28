@@ -2,52 +2,57 @@ package xyz.imbex.esound
 
 import android.util.Log
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
 import java.io.File
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
+import xyz.imbex.esound.data.Track
 
 const val TAG = "PhoneTest"
 
-/** What the tests do with the phone and with the page in the app. */
+/** What the tests do with the phone. */
 class Phone {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     val app = instrumentation.targetContext.applicationContext as TestApp
     val device: UiDevice = UiDevice.getInstance(instrumentation)
+    val titles get() = app.library.content.value?.songs.orEmpty().map(Track::title)
     private val pictures = File(app.getExternalFilesDir(null), "screenshots").apply { mkdirs() }
 
     fun shell(command: String): String = device.executeShellCommand(command)
 
-    /** Runs a script in the page. Texts come back in quotes. */
-    fun page(script: String): String {
-        var result = ""
-        val done = CountDownLatch(1)
-        instrumentation.runOnMainSync {
-            val view = app.site.view
-            if (view == null) done.countDown()
-            else view.evaluateJavascript(script) { result = it; done.countDown() }
-        }
-        done.await(10, TimeUnit.SECONDS)
-        return result
+    /** Runs [block] where the app's own code runs, and returns what it gives. */
+    fun <T> inApp(block: ESoundApp.() -> T): T {
+        var result: Result<T>? = null
+        instrumentation.runOnMainSync { result = runCatching { app.block() } }
+        return result!!.getOrThrow()
     }
 
     fun signIn(name: String) {
-        waitForPage("the website", 60, "document.readyState === 'complete' && document.getElementById('login-btn')")
-        page(
-            """document.getElementById('login-username').value = '$name';
-            document.getElementById('login-password').value = 'secret123';
-            document.getElementById('login-btn').click()""",
-        )
+        type("Username or email", name)
+        type("Password", "secret123")
+        device.pressEnter()
     }
 
-    fun waitForPage(what: String, seconds: Int = 20, condition: String) =
-        waitFor(what, seconds) { page("(() => { try { return Boolean($condition) } catch { return false } })()") == "true" }
+    fun type(label: String, text: String) {
+        val field = device.wait(Until.findObject(By.text(label)), 30_000) ?: fail("the field $label")
+        field.click()
+        device.waitForIdle()
+        shell("input text $text")
+    }
 
-    /** Waits until [title] sounds, which both the page and the phone have to say. */
+    fun tap(text: String) = (device.wait(Until.findObject(By.text(text)), 15_000) ?: fail(text)).click()
+
+    fun tapButton(description: String) = (device.wait(Until.findObject(By.desc(description)), 15_000) ?: fail(description)).click()
+
+    fun waitForText(text: String, seconds: Int = 15) = waitFor("the text $text", seconds) { device.hasObject(By.text(text)) }
+
+    /** Waits until [title] sounds, which both the app and the phone have to say. */
     fun waitForSong(title: String, what: String = title, seconds: Int = 30) {
-        waitForPage(what, seconds, "state.isPlaying && state.currentSong.title === '$title' && state.audio.currentTime > 1.5")
+        waitFor(what, seconds) { inApp { player.now.value.let { it.playing && !it.loading && it.track?.title == title } && player.positionMs > 1_500 } }
         waitFor("$title on the lock screen", 10) { session().let { "PLAYING" in it && title in it } }
     }
+
+    fun seekTo(seconds: Int) = inApp { player.seekTo(seconds * 1_000L) }
 
     /** What the phone shows on its lock screen. */
     private fun session(): String = shell("dumpsys media_session").lines()
@@ -63,18 +68,15 @@ class Phone {
     fun waitFor(what: String, seconds: Int, done: () -> Boolean) {
         val started = System.currentTimeMillis()
         while (!done()) {
-            if (System.currentTimeMillis() - started > seconds * 1000) {
-                Log.w(TAG, "Still waiting for $what. Page: ${page(PAGE_STATE)}. Phone: ${session()}")
-                picture("failed")
-                throw AssertionError("Waited $seconds s for $what")
-            }
+            if (System.currentTimeMillis() - started > seconds * 1000) fail("$what for $seconds s")
             Thread.sleep(200)
         }
         Log.i(TAG, "$what after ${System.currentTimeMillis() - started} ms")
     }
 
-    private companion object {
-        const val PAGE_STATE = "JSON.stringify([location.href, document.hidden, state.songs.slice(0, 5).map(s => s.title), state.currentSong, " +
-            "state.isPlaying, state.audio.paused, state.audio.currentTime, state.audio.duration, [...keptSongs].slice(0, 5), document.getElementById('toast-container').textContent])"
+    private fun fail(what: String): Nothing {
+        Log.w(TAG, "Still waiting for $what. App: ${inApp { player.now.value }}, ${titles.take(5)}, kept ${app.songs.kept.value.take(5)}. Phone: ${session()}")
+        picture("failed")
+        throw AssertionError("Waited for $what")
     }
 }

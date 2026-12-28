@@ -49,6 +49,12 @@ class DirectLookup(private val http: OkHttpClient) {
         return location
     }
 
+    /**
+     * YouTube wants a proof that this isn't a bot. That is its decision, so the
+     * app doesn't try to get around it: it says so and leaves YouTube alone.
+     */
+    class NotTrusted : IOException("YouTube is refusing new songs on this connection for now. Songs kept on this phone still play.")
+
     companion object {
         private val JSON = "application/json".toMediaType()
         private const val CLIENT_NUMBER = "101"
@@ -60,7 +66,10 @@ class DirectLookup(private val http: OkHttpClient) {
 
         internal fun parse(answer: JSONObject, id: String, format: String?, now: Long): AudioLocation {
             val status = answer.optJSONObject("playabilityStatus")
-            if (status?.optString("status") != "OK") throw IOException(status?.optString("reason")?.ifEmpty { null } ?: "YouTube didn't give this song")
+            if (status?.optString("status") != "OK") {
+                val reason = status?.optString("reason")?.ifEmpty { null } ?: "YouTube didn't give this song"
+                throw if (status?.optString("status") == "LOGIN_REQUIRED" && "bot" in reason) NotTrusted() else IOException(reason)
+            }
             // YouTube can answer with another video when it distrusts someone
             if (answer.optJSONObject("videoDetails")?.optString("videoId") != id) throw IOException("YouTube answered about another video")
             val audio = answer.optJSONObject("streamingData")?.optJSONArray("adaptiveFormats").orEmpty().filter {

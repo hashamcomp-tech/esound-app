@@ -61,6 +61,12 @@ class AudioFinderTest {
     }
 
     @Test
+    fun `tells a check for bots from other refusals`() {
+        val refusal = JSONObject("""{"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in to confirm you're not a bot"}}""")
+        assertThrows(DirectLookup.NotTrusted::class.java) { DirectLookup.parse(refusal, "a", null, 0) }
+    }
+
+    @Test
     fun `turns down direct answers without the song`() {
         val refusal = JSONObject("""{"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in"}}""")
         assertEquals("Sign in", assertThrows(IOException::class.java) { DirectLookup.parse(refusal, "a", null, 0) }.message)

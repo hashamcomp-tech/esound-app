@@ -19,13 +19,12 @@ class YtdlpTest {
     fun findsAudioOnYouTube() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as ESoundApp
         val location = try {
-            val finder = YouTubeAudioFinder(app, app.updater, DirectLookup(OkHttpClient()))
-            finder.prepare("A2VpR8HahKc")
-            finder.reject("A2VpR8HahKc") // Leaves it to yt-dlp
-            finder.find("A2VpR8HahKc")
+            // The direct request never works here, which leaves it to yt-dlp
+            val unreachable = OkHttpClient.Builder().addInterceptor { throw IOException("Off for the test") }.build()
+            YouTubeAudioFinder(app, app.updater, DirectLookup(unreachable)).find("A2VpR8HahKc")
         } catch (e: IOException) {
             // yt-dlp worked, but YouTube doesn't trust this computer. That says nothing about a phone.
-            if (e.message.orEmpty().contains("not a bot")) assumeNoException(e)
+            if (e is DirectLookup.NotTrusted) assumeNoException(e)
             throw e
         }
         Log.i(TAG, "Found audio in format ${location.format}, ${location.size} bytes")

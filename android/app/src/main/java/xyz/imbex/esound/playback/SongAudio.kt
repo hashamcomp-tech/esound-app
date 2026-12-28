@@ -11,33 +11,30 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.FileDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.CacheDataSource
-import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import java.io.File
 import java.io.IOException
-import java.io.InterruptedIOException
 import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.OkHttpClient
-import xyz.imbex.esound.data.Song
-import xyz.imbex.esound.data.Songs
+import xyz.imbex.esound.data.PhoneSongs
+import xyz.imbex.esound.data.Track
 import xyz.imbex.esound.youtube.AudioFinder
+import xyz.imbex.esound.youtube.AudioLocation
 
 /**
- * The audio of songs, for playing and for keeping. A song plays from its file on
- * this phone, or else straight from YouTube. The eSound server is only asked for
- * songs that aren't on YouTube, or that YouTube won't give. To keep a song, the
- * server is asked first, because YouTube distrusts phones that ask for a lot.
+ * The audio of songs, for playing and for keeping: from its file on this phone,
+ * or else straight from YouTube. Songs saved in the account are the exception: the
+ * server already has their files, so they come from there the first time. If it
+ * doesn't have one, YouTube is next.
  *
  * What comes over the internet stays in a cache for a while, so playing a song
  * again, or keeping it after playing it, doesn't load it twice.
@@ -45,166 +42,138 @@ import xyz.imbex.esound.youtube.AudioFinder
 @OptIn(UnstableApi::class)
 class SongAudio(
     context: Context,
-    private val site: String,
-    private val songs: Songs,
+    private val server: String,
+    private val songs: PhoneSongs,
     private val finder: AudioFinder,
     client: OkHttpClient,
 ) : DataSource.Factory {
     private enum class Place { PHONE, SERVER, YOUTUBE }
 
-    // YouTube has each song in several formats. A half-loaded song has to go on in the same one.
-    private val formats = context.getSharedPreferences("audio_formats", Context.MODE_PRIVATE)
     // The places have different files of the same song, so a song goes on from where it started.
     private val playingFrom = ConcurrentHashMap<String, Place>()
+    // Songs whose file the server didn't give
+    private val notOnServer = ConcurrentHashMap.newKeySet<String>()
+    // YouTube has each song in several formats. A half-loaded song has to go on in the same one.
+    private val formats = context.getSharedPreferences("audio_formats", Context.MODE_PRIVATE)
     private val cache = SimpleCache(
         File(context.cacheDir, "audio"),
         LeastRecentlyUsedCacheEvictor(CACHE_BYTES),
         StandaloneDatabaseProvider(context),
     )
-    private val lookups = Executors.newCachedThreadPool()
     private val lookAhead = Executors.newSingleThreadExecutor()
     private val preparing = AtomicInteger()
     private val http = OkHttpDataSource.Factory(client)
-    private val server = CacheDataSource.Factory()
+    private val uploaded = CacheDataSource.Factory()
         .setCache(cache)
-        .setCacheKeyFactory { serverKey(songOf(it.uri)) }
+        .setCacheKeyFactory { "server:${it.uri.fileName}" }
         .setUpstreamDataSourceFactory(
-            ResolvingDataSource.Factory(http) { spec ->
-                spec.withUri("$site/audio/${Uri.encode(songOf(spec.uri).file)}".toUri())
-            },
+            ResolvingDataSource.Factory(http) { it.withUri("$server/audio/${Uri.encode(it.uri.fileName)}".toUri()) },
         )
     private val youTube = CacheDataSource.Factory()
         .setCache(cache)
-        .setCacheKeyFactory { songOf(it.uri).key }
-        .setUpstreamDataSourceFactory(ResolvingDataSource.Factory(http) { locate(it) })
+        .setCacheKeyFactory { it.uri.key }
+        .setUpstreamDataSourceFactory { YouTubeSource(http.createDataSource(), finder, { it.key }, ::locate) }
 
     override fun createDataSource(): DataSource = SongDataSource()
 
     /** Looks up songs that may be played soon, instead of those named before. */
-    fun prepare(videos: List<String>) {
+    fun prepare(tracks: List<Track>) {
         val number = preparing.incrementAndGet()
         lookAhead.execute {
-            for (id in videos) {
+            for (track in tracks) {
                 if (preparing.get() != number) return@execute
-                if (!songs.isKept(Song(null, id, onServer = false))) finder.prepare(id, formats.getString(id, null))
+                val video = track.video ?: continue
+                if (songs.isKept(track.key) || placeOf(uriOf(track)) != Place.YOUTUBE) continue
+                try {
+                    finder.prepare(video, formats.getString(video, null))
+                } catch (e: IOException) {
+                    Log.i(TAG, "Not looking ahead: ${e.message}")
+                    return@execute
+                }
             }
         }
     }
 
     /** Call when a song's audio didn't load, so that the next try looks it up again. */
-    fun reject(song: Song) {
-        song.video?.let(finder::reject)
-    }
-
-    /**
-     * Writes a song's whole audio to [out], and calls [startOver] if it has to
-     * begin again. Waits while [mayLoad] is false.
-     */
-    fun copy(song: Song, out: OutputStream, mayLoad: () -> Boolean, startOver: () -> Unit) {
-        if (song.onServer) {
-            try {
-                return copy(song, serverKey(song), server, null, out, mayLoad)
-            } catch (e: IOException) {
-                if (song.video == null) throw e
-                Log.w(TAG, "The server didn't give ${song.key}", e)
-                startOver()
-            }
+    fun reject(track: Track) {
+        when (playingFrom.remove(track.key)) {
+            Place.PHONE, null -> Unit
+            Place.SERVER -> notOnServer += track.key
+            Place.YOUTUBE -> track.video?.let(finder::reject)
         }
-        val id = song.video ?: throw IOException("Only the server can have ${song.key}, and it doesn't yet")
-        copy(song, id, youTube, { finder.find(id, formats.getString(id, null)).size }, out, mayLoad)
     }
 
-    private fun copy(song: Song, cacheKey: String, from: CacheDataSource.Factory, findSize: (() -> Long?)?, out: OutputStream, mayLoad: () -> Boolean) {
-        val cached = ContentMetadata.getContentLength(cache.getContentMetadata(cacheKey)).takeIf { it > 0 && cache.isCached(cacheKey, 0, it) }
-        val total = cached ?: findSize?.invoke()
-        val source = from.createDataSource()
+    /** Writes a song's whole audio to [out]. Waits while [mayLoad] is false. */
+    fun copy(track: Track, out: OutputStream, mayLoad: () -> Boolean) {
+        val uri = uriOf(track)
+        val place = placeOf(uri)
+        try {
+            copy(uri, place, out, mayLoad)
+        } catch (e: HttpDataSource.InvalidResponseCodeException) {
+            // Refused before anything was written
+            if (place != Place.SERVER || track.video == null) throw e
+            notOnServer += track.key
+            copy(uri, Place.YOUTUBE, out, mayLoad)
+        }
+    }
+
+    private fun copy(uri: Uri, place: Place, out: OutputStream, mayLoad: () -> Boolean) {
+        val source = (if (place == Place.SERVER) uploaded else youTube).createDataSource()
         val buffer = ByteArray(64 * 1024)
-        var position = 0L
-        do {
-            // YouTube slows down anyone who asks for a whole song at once.
-            val length = if (total == null) C.LENGTH_UNSET.toLong() else minOf(CHUNK_BYTES, total - position)
-            val start = position
-            try {
-                val expected = source.open(DataSpec(uriOf(song), position, length))
-                while (true) {
-                    while (!mayLoad()) Thread.sleep(250)
-                    val read = source.read(buffer, 0, buffer.size)
-                    if (read == C.RESULT_END_OF_INPUT) break
-                    out.write(buffer, 0, read)
-                    position += read
-                }
-                if (expected != C.LENGTH_UNSET.toLong() && position - start != expected) throw IOException("Got ${position - start} of $expected bytes")
-            } finally {
-                source.close()
+        var copied = 0L
+        try {
+            val size = source.open(DataSpec(uri))
+            while (true) {
+                while (!mayLoad()) Thread.sleep(250)
+                val read = source.read(buffer, 0, buffer.size)
+                if (read == C.RESULT_END_OF_INPUT) break
+                out.write(buffer, 0, read)
+                copied += read
             }
-        } while (total != null && position < total && position > start)
-        if (position == 0L || (total != null && position != total)) throw IOException("Got $position of $total bytes")
+            if (copied == 0L || (size != C.LENGTH_UNSET.toLong() && copied != size)) throw IOException("Got $copied of $size bytes")
+        } finally {
+            source.close()
+        }
     }
 
-    private fun locate(spec: DataSpec): DataSpec {
-        val song = songOf(spec.uri)
-        val id = song.video ?: throw IOException("${song.key} isn't on YouTube")
-        val location = finder.find(id, formats.getString(id, null))
-        if (location.format != formats.getString(id, null)) {
-            formats.edit().putString(id, location.format).apply()
-            if (cache.getCachedSpans(id).isNotEmpty()) {
-                cache.removeResource(id)
-                throw IOException("YouTube no longer has $id in the format it was loaded in, so it has to start over")
+    /** Where a song that isn't on this phone comes from. */
+    private fun placeOf(uri: Uri) = when {
+        uri.fileName == null -> Place.YOUTUBE
+        uri.isUpload || uri.key !in notOnServer -> Place.SERVER
+        else -> Place.YOUTUBE
+    }
+
+    private fun locate(video: String): AudioLocation {
+        val known = formats.getString(video, null)
+        val location = finder.find(video, known)
+        if (location.format != known) {
+            formats.edit().putString(video, location.format).apply()
+            if (cache.getCachedSpans(video).isNotEmpty()) {
+                cache.removeResource(video)
+                throw IOException("YouTube no longer has $video in the format it was loaded in, so it has to start over")
             }
         }
-        return spec.buildUpon().setUri(location.url).setHttpRequestHeaders(spec.httpRequestHeaders + location.headers).build()
+        return location
     }
 
     private inner class SongDataSource : DataSource {
         private val sources = mapOf(
             Place.PHONE to FileDataSource(),
-            Place.SERVER to server.createDataSource(),
+            Place.SERVER to uploaded.createDataSource(),
             Place.YOUTUBE to youTube.createDataSource(),
         )
         private var current: DataSource? = null
 
         override fun open(dataSpec: DataSpec): Long {
-            val song = songOf(dataSpec.uri)
-            if (dataSpec.position > 0) playingFrom[song.key]?.let { return open(it, song, dataSpec) }
-            if (songs.isKept(song)) return open(Place.PHONE, song, dataSpec)
-            if (song.video == null) return open(Place.SERVER, song, dataSpec)
-            try {
-                if (song.onServer) lookUpQuickly(song.video)
-                return open(Place.YOUTUBE, song, dataSpec)
-            } catch (e: InterruptedIOException) {
-                throw e // Another song was picked
-            } catch (e: IOException) {
-                close()
-                if (!song.onServer) throw e
-                Log.w(TAG, "YouTube didn't give ${song.key}, so asking the server", e)
-                try {
-                    return open(Place.SERVER, song, dataSpec)
-                } catch (server: IOException) {
-                    throw e.apply { addSuppressed(server) } // YouTube's reason says more
-                }
+            val key = dataSpec.uri.key
+            val place = playingFrom[key]?.takeIf { dataSpec.position > 0 } ?: when {
+                songs.isKept(key) -> Place.PHONE
+                else -> placeOf(dataSpec.uri)
             }
-        }
-
-        // With the server to fall back on, nobody has to wait long for YouTube.
-        // The lookup itself goes on, for the next time the song is played.
-        private fun lookUpQuickly(id: String) {
-            val lookup = lookups.submit { finder.find(id, formats.getString(id, null)) }
-            try {
-                lookup.get(QUICK_SECONDS, TimeUnit.SECONDS)
-            } catch (e: TimeoutException) {
-                throw IOException("YouTube took too long", e)
-            } catch (e: ExecutionException) {
-                throw e.cause as? IOException ?: IOException(e.cause)
-            } catch (e: InterruptedException) {
-                throw InterruptedIOException()
-            }
-        }
-
-        private fun open(place: Place, song: Song, spec: DataSpec): Long {
-            playingFrom[song.key] = place
+            playingFrom[key] = place
             val source = sources.getValue(place)
             current = source
-            return source.open(if (place == Place.PHONE) spec.withUri(songs.audioFile(song.key).toUri()) else spec)
+            return source.open(if (place == Place.PHONE) dataSpec.withUri(songs.file(key).toUri()) else dataSpec)
         }
 
         override fun read(buffer: ByteArray, offset: Int, length: Int) = current!!.read(buffer, offset, length)
@@ -224,17 +193,14 @@ class SongAudio(
     companion object {
         private const val TAG = "SongAudio"
         private const val CACHE_BYTES = 512L * 1024 * 1024
-        private const val QUICK_SECONDS = 3L
-        private const val CHUNK_BYTES = 1024L * 1024
 
-        private fun serverKey(song: Song) = "server:${song.file}"
-
-        fun uriOf(song: Song): Uri = Uri.Builder().scheme("esound").authority("song").apply {
-            song.file?.let { appendQueryParameter("file", it) }
-            song.video?.let { appendQueryParameter("video", it) }
-            if (song.onServer) appendQueryParameter("server", "1")
+        fun uriOf(track: Track): Uri = Uri.Builder().scheme("esound").authority("song").appendQueryParameter("key", track.key).apply {
+            if (track.file != null) appendQueryParameter("file", track.file)
+            if (track.video == null) appendQueryParameter("upload", "1")
         }.build()
 
-        private fun songOf(uri: Uri) = Song(uri.getQueryParameter("file"), uri.getQueryParameter("video"), uri.getQueryParameter("server") != null)
+        private val Uri.key get() = getQueryParameter("key")!!
+        private val Uri.fileName get() = getQueryParameter("file")
+        private val Uri.isUpload get() = getQueryParameter("upload") != null
     }
 }

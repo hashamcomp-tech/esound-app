@@ -51,6 +51,8 @@ class YouTubeAudioFinder(context: Context, private val updater: YtdlpUpdater, pr
 
     private val found = ConcurrentHashMap<String, Found>()
     private val locks = ConcurrentHashMap<String, Any>()
+    // Until when YouTube isn't asked anything, after it wanted a proof that this isn't a bot
+    @Volatile private var restUntil = 0L
     // Songs whose quick lookup gave an address that didn't work
     private val thorough = ConcurrentHashMap.newKeySet<String>()
     // One for the song being played, one for the next song or a save
@@ -65,6 +67,7 @@ class YouTubeAudioFinder(context: Context, private val updater: YtdlpUpdater, pr
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "yt-dlp could not find $id", e)
+            if ("not a bot" in reason(e)) throw refused()
             // YouTube changes often, and a newer yt-dlp is usually the cure.
             if (!updater.update()) throw IOException(reason(e), e)
             try {
@@ -82,15 +85,18 @@ class YouTubeAudioFinder(context: Context, private val updater: YtdlpUpdater, pr
     }
 
     override fun reject(id: String) {
+        val now = System.currentTimeMillis()
         // An older address may only have stopped working because the phone went
         // from Wi-Fi to mobile data, so then a new one of the same kind will do
-        val at = found.remove(id)?.at
-        if (at == null || at > System.currentTimeMillis() - FRESH_MS) thorough += id
+        val at = found.remove(id)?.at ?: return
+        if (now - at > FRESH_MS) return
+        thorough += id
     }
 
     private fun known(id: String) = found[id]?.location?.takeIf { it.expiresAt > System.currentTimeMillis() }
 
     private fun askDirectly(id: String, format: String?): AudioLocation? {
+        if (System.currentTimeMillis() < restUntil) throw DirectLookup.NotTrusted()
         if (id in thorough) return null
         val started = System.currentTimeMillis()
         return try {
@@ -100,6 +106,8 @@ class YouTubeAudioFinder(context: Context, private val updater: YtdlpUpdater, pr
             null
         } catch (e: InterruptedIOException) {
             throw e // Another song was picked
+        } catch (e: DirectLookup.NotTrusted) {
+            throw refused() // yt-dlp would only be another way around it
         } catch (e: IOException) {
             Log.w(TAG, "YouTube didn't directly give $id: ${e.message}")
             null
@@ -109,24 +117,23 @@ class YouTubeAudioFinder(context: Context, private val updater: YtdlpUpdater, pr
         }
     }
 
+    private fun refused(): IOException {
+        Log.w(TAG, "YouTube wants a proof that this is not a bot")
+        restUntil = System.currentTimeMillis() + REST_MS
+        return DirectLookup.NotTrusted()
+    }
+
     private fun lookUp(id: String, format: String?): AudioLocation {
         processes.acquire()
         try {
             updater.prepare()
-            if (id !in thorough) {
-                try {
-                    return run(id, format, quick = true)
-                } catch (e: YoutubeDLException) {
-                    Log.i(TAG, "Quick lookup of $id failed, trying the full one: ${e.message}")
-                }
-            }
-            return run(id, format, quick = false)
+            return run(id, format)
         } finally {
             processes.release()
         }
     }
 
-    private fun run(id: String, format: String?, quick: Boolean): AudioLocation {
+    private fun run(id: String, format: String?): AudioLocation {
         val request = YoutubeDLRequest("https://www.youtube.com/watch?v=$id")
             .addOption("--no-playlist")
             .addOption("--no-warnings")
@@ -134,18 +141,18 @@ class YouTubeAudioFinder(context: Context, private val updater: YtdlpUpdater, pr
             .addOption("--cache-dir", cacheFolder.absolutePath)
             .addOption("--format", listOfNotNull(format, FORMATS).joinToString("/"))
             .addOption("--print", "%(.{url,http_headers,format_id,filesize})j")
-        // Without JavaScript yt-dlp only asks the YouTube apps that need none.
-        // That takes a few seconds, where solving YouTube's puzzle can take 20.
-        if (quick) request.addCommands(listOf("--no-js-runtimes"))
+            // DirectLookup already tried this one, and its addresses don't always work
+            .addOption("--extractor-args", "youtube:player_client=default,-visionos")
         val started = System.currentTimeMillis()
         val output = YoutubeDL.execute(request).out
-        Log.i(TAG, "Found $id in ${System.currentTimeMillis() - started} ms (quick: $quick)")
+        Log.i(TAG, "Found $id in ${System.currentTimeMillis() - started} ms (yt-dlp)")
         return parse(output, System.currentTimeMillis())
     }
 
     companion object {
         private const val TAG = "AudioFinder"
         private const val FRESH_MS = 60_000L
+        private const val REST_MS = 10 * 60_000L
         private const val FORMATS = "bestaudio[ext=m4a][protocol=https]/bestaudio[protocol=https]/best[protocol=https]"
 
         internal fun parse(output: String, now: Long): AudioLocation {

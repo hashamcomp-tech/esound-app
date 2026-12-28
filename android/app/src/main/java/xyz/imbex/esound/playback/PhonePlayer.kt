@@ -16,6 +16,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
@@ -25,27 +26,36 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import xyz.imbex.esound.data.Song
-import xyz.imbex.esound.data.Songs
 import xyz.imbex.esound.data.Track
 import xyz.imbex.esound.youtube.YouTubeMusic
 
-/**
- * The app's own player and queue. It needs neither the page nor the server to
- * play on. Use it on the main thread.
- */
+/** What the player is doing. */
+data class Now(
+    val track: Track? = null,
+    /** The music is on, or will be as soon as it has loaded. */
+    val playing: Boolean = false,
+    /** Waiting for the song's audio. */
+    val loading: Boolean = false,
+    val shuffled: Boolean = false,
+    val repeatMode: Int = Player.REPEAT_MODE_ALL,
+    val durationMs: Long = 0,
+)
+
+/** The app's player and queue. Use it on the main thread. */
 @OptIn(UnstableApi::class)
 class PhonePlayer(
     context: Context,
     private val scope: CoroutineScope,
-    private val songs: Songs,
     private val audio: SongAudio,
     private val youTube: YouTubeMusic,
 ) {
     val player: ExoPlayer = ExoPlayer.Builder(context)
+        // Sounds as soon as there is a moment of music, and then gathers more
+        .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(50_000, 50_000, 250, 1_000).build())
         .setMediaSourceFactory(
             DefaultMediaSourceFactory(context)
                 .setDataSourceFactory(audio)
@@ -61,8 +71,11 @@ class PhonePlayer(
         .setWakeMode(C.WAKE_MODE_NETWORK)
         .build()
 
-    /** Called whenever [describe] has something new to say. */
-    var onChange: () -> Unit = {}
+    private val state = MutableStateFlow(Now())
+    val now: StateFlow<Now> get() = state
+
+    /** Where the song is. It moves without telling. */
+    val positionMs: Long get() = player.currentPosition.coerceAtLeast(0)
 
     /** Called when a song can't be played, with the reason and whether the next one is tried. */
     var onProblem: (track: Track, reason: String, skipped: Boolean) -> Unit = { _, _, _ -> }
@@ -72,12 +85,11 @@ class PhonePlayer(
     private val tick = object : Runnable {
         override fun run() {
             needsNetwork = lacksMusic()
-            onChange()
             handler.postDelayed(this, TICK_MS)
         }
     }
     private val tracks = HashMap<String, Track>()
-    private var source: String? = null
+    private var radio = false
     private var retried: String? = null
     private var skipped = 0
     private var asked = 0L // When a song was picked that hasn't started yet
@@ -107,10 +119,10 @@ class PhonePlayer(
         return !loaded && player.totalBufferedDuration < SAFE_BUFFER_MS
     }
 
-    /** Starts a new queue. [source] says where it came from: a page or a playlist. */
-    fun play(tracks: List<Track>, index: Int, source: String) {
+    /** Starts a new queue. A [radio] queue goes on with similar songs. */
+    fun play(tracks: List<Track>, index: Int, radio: Boolean = false) {
         if (index !in tracks.indices) return
-        this.source = source
+        this.radio = radio
         retried = null
         skipped = 0
         asked = SystemClock.elapsedRealtime()
@@ -128,7 +140,7 @@ class PhonePlayer(
         player.play()
     }
 
-    fun pause() = player.pause()
+    fun toggle() = if (state.value.playing) player.pause() else resume()
 
     fun next() {
         player.seekToNextMediaItem()
@@ -140,65 +152,53 @@ class PhonePlayer(
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
     }
 
-    fun seekTo(seconds: Double) = player.seekTo((seconds * 1000).toLong())
+    fun seekTo(positionMs: Long) = player.seekTo(positionMs)
 
-    fun setVolume(volume: Double) {
-        player.volume = volume.toFloat()
+    fun toggleShuffle() {
+        player.shuffleModeEnabled = !player.shuffleModeEnabled
     }
 
-    fun setShuffle(on: Boolean) {
-        player.shuffleModeEnabled = on
+    fun cycleRepeat() {
+        player.repeatMode = when (player.repeatMode) {
+            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+            Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_OFF
+            else -> Player.REPEAT_MODE_ALL
+        }
     }
 
-    fun remove(id: String) {
-        val index = queued().indexOfFirst { it.id == id }
+    fun clear() {
+        player.stop()
+        player.clearMediaItems()
+    }
+
+    fun remove(key: String) {
+        val index = queued().indexOfFirst { it.key == key }
         if (index >= 0) player.removeMediaItem(index)
     }
 
-    /** Takes over a fresh copy of the list the queue came from, without touching the song that is playing. */
-    fun sync(source: String, tracks: List<Track>) {
-        if (source != this.source || player.mediaItemCount == 0) return
-        val old = queued()
-        if (old.map { it.id } == tracks.map { it.id }) return
-        val current = player.currentMediaItemIndex
-        val position = tracks.indexOfFirst { it.id == old[current].id }
-        val (before, after) = if (position >= 0) {
-            tracks.take(position) to tracks.drop(position + 1)
-        } else {
-            // The song is gone from the list: go on with the one that came after it
-            val left = old.take(current).map { it.id }.toSet()
-            tracks.partition { it.id in left }
-        }
-        player.removeMediaItems(current + 1, player.mediaItemCount)
-        player.removeMediaItems(0, current)
-        player.addMediaItems(after.map(::item))
-        player.addMediaItems(0, before.map(::item))
+    private fun show() {
+        state.value = Now(
+            track = player.currentMediaItem?.track,
+            playing = player.playWhenReady && player.playbackState in listOf(Player.STATE_BUFFERING, Player.STATE_READY),
+            loading = player.playWhenReady && player.playbackState == Player.STATE_BUFFERING,
+            shuffled = player.shuffleModeEnabled,
+            repeatMode = player.repeatMode,
+            durationMs = player.duration.takeIf { it != C.TIME_UNSET } ?: ((player.currentMediaItem?.track?.duration ?: 0) * 1000L),
+        )
     }
-
-    /** What is playing, for the page. */
-    fun describe(): JSONObject = JSONObject()
-        .put("track", player.currentMediaItem?.track?.toJson())
-        .put("source", source)
-        .put("playing", player.playWhenReady && player.playbackState != Player.STATE_IDLE)
-        .put("sounding", player.isPlaying)
-        .put("position", player.currentPosition.coerceAtLeast(0) / 1000.0)
-        .put("duration", player.duration.takeIf { it != C.TIME_UNSET }?.let { it / 1000.0 })
-        .put("buffered", player.bufferedPosition / 1000.0)
-        .put("shuffled", player.shuffleModeEnabled)
 
     private fun queued(): List<Track> = List(player.mediaItemCount) { player.getMediaItemAt(it).track }
 
     private fun item(track: Track): MediaItem {
-        tracks[track.id] = track
-        val song = song(track)
+        tracks[track.key] = track
         return MediaItem.Builder()
-            .setMediaId(track.id)
-            .setUri(SongAudio.uriOf(song))
+            .setMediaId(track.key)
+            .setUri(SongAudio.uriOf(track))
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle(track.title)
                     .setArtist(track.artist)
-                    .setArtworkUri((track.thumbnail ?: track.video?.let { "https://img.youtube.com/vi/$it/mqdefault.jpg" })?.toUri())
+                    .setArtworkUri(track.cover?.toUri())
                     .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
                     .setIsPlayable(true)
                     .setIsBrowsable(false)
@@ -206,8 +206,6 @@ class PhonePlayer(
             )
             .build()
     }
-
-    private fun song(track: Track) = Song(track.file, track.video, onServer = track.file?.let(songs::find)?.onServer == true)
 
     private val MediaItem.track: Track get() = tracks.getValue(mediaId)
 
@@ -219,7 +217,7 @@ class PhonePlayer(
                 handler.postDelayed(tick, TICK_MS)
             }
             if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_TIMELINE_CHANGED)) extendRadio()
-            onChange()
+            show()
         }
 
         // A phone can stop the music by itself, so its log should tell why
@@ -237,11 +235,11 @@ class PhonePlayer(
 
         override fun onPlayerError(error: PlaybackException) {
             val track = player.currentMediaItem?.track ?: return
-            Log.w(TAG, "Could not play ${track.id}", error)
+            Log.w(TAG, "Could not play ${track.key}", error)
             if (network.activeNetwork == null) return onProblem(track, "You are offline", false)
-            audio.reject(song(track))
-            if (retried != track.id) {
-                retried = track.id
+            audio.reject(track)
+            if (retried != track.key) {
+                retried = track.key
                 player.prepare()
                 return
             }
@@ -262,23 +260,23 @@ class PhonePlayer(
     private fun reason(error: PlaybackException) =
         generateSequence(error.cause) { it.cause }.filterIsInstance<IOException>().firstOrNull()?.message ?: error.errorCodeName
 
-    /** For You and Discover never run out: adds similar songs before the queue ends. */
+    /** A radio queue never runs out: adds similar songs before the queue ends. */
     private fun extendRadio() {
-        if (source !in RADIO_SOURCES || player.mediaItemCount == 0) return
+        if (!radio || player.mediaItemCount == 0) return
         val last = player.getMediaItemAt(player.mediaItemCount - 1).track
         val video = last.video ?: return
         val remaining = player.mediaItemCount - 1 - player.currentMediaItemIndex
-        if (remaining >= RADIO_MARGIN || (extendingAfter == last.id && extending?.isActive == true)) return
+        if (remaining >= RADIO_MARGIN || (extendingAfter == last.key && extending?.isActive == true)) return
         // A search for an earlier queue is of no use to this one
         extending?.cancel()
-        extendingAfter = last.id
+        extendingAfter = last.key
         extending = scope.launch {
             // A phone often loses its connection for a moment, which shouldn't end the music.
             for (pause in RADIO_RETRY_MS) {
                 val similar = similarTo(video)
                 val queued = queued()
-                if (queued.lastOrNull()?.id != last.id) return@launch
-                val fresh = similar.filter { new -> queued.none { it.video == new.video } }
+                if (queued.lastOrNull()?.key != last.key) return@launch
+                val fresh = similar.filter { new -> queued.none { it.key == new.key } }
                 if (fresh.isNotEmpty()) {
                     player.addMediaItems(fresh.map(::item))
                     return@launch
@@ -304,7 +302,6 @@ class PhonePlayer(
         const val PRELOAD_US = 10_000_000L
         const val MAX_SKIPS = 2
         const val RADIO_MARGIN = 2
-        val RADIO_SOURCES = listOf("foryou", "discover")
         val RADIO_RETRY_MS = longArrayOf(2_000, 5_000, 15_000, 30_000, 60_000, 60_000)
     }
 }

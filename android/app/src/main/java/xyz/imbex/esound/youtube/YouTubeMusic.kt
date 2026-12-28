@@ -1,26 +1,65 @@
 package xyz.imbex.esound.youtube
 
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import xyz.imbex.esound.data.Track
 
-/** Asks YouTube Music what to play next, the way its website does. Calls block, so keep them off the main thread. */
-class YouTubeMusic(private val post: (endpoint: String, body: String) -> String = ::postToYouTube) {
+/** Searches YouTube Music the way its website does. Calls block, so keep them off the main thread. */
+class YouTubeMusic(private val post: (endpoint: String, body: String) -> String) {
+    constructor(http: OkHttpClient) : this({ endpoint, body -> http.postToYouTube(endpoint, body) })
+
+    enum class Source(internal val filter: String) {
+        MUSIC("EgWKAQIIAWoOEAMQBBAJEAoQBRAREBU%3D"),
+        VIDEO("EgWKAQIQAWoOEAMQBBAJEAoQBRAREBU%3D"),
+    }
+
+    fun search(query: String, source: Source): List<Track> {
+        val reply = call("search", JSONObject().put("query", query).put("params", source.filter))
+        return reply.findAll("musicResponsiveListItemRenderer").mapNotNull(::searchResult).distinctBy { it.id }
+    }
+
+    fun suggestions(input: String): List<String> {
+        val reply = call("music/get_search_suggestions", JSONObject().put("input", input))
+        return reply.findAll("searchSuggestionRenderer").mapNotNull { it.optJSONObject("suggestion")?.runs()?.joinToString("") }
+    }
+
+    /** The song itself, followed by the songs YouTube Music would play after it. */
+    fun radio(videoId: String): List<Track> {
+        val body = JSONObject().put("videoId", videoId).put("playlistId", "RDAMVM$videoId").put("isAudioOnly", true)
+        return call("next", body).findAll("playlistPanelVideoRenderer").mapNotNull(::queueItem).distinctBy { it.id }
+    }
 
     /** Songs to play after one, without the song itself. */
-    fun upNext(videoId: String): List<Track> {
-        val body = JSONObject().put("videoId", videoId).put("playlistId", "RDAMVM$videoId").put("isAudioOnly", true)
-        return call("next", body).findAll("playlistPanelVideoRenderer").mapNotNull(::queueItem)
-            .distinctBy { it.id }.filter { it.video != videoId }
-    }
+    fun upNext(videoId: String): List<Track> = radio(videoId).filter { it.video != videoId }
+
+    /** Looks up a video by its id. */
+    fun song(videoId: String): Track? = radio(videoId).find { it.video == videoId }
 
     private fun call(endpoint: String, body: JSONObject): JSONObject {
         val client = JSONObject().put("clientName", "WEB_REMIX").put("clientVersion", CLIENT_VERSION).put("hl", "en")
         body.put("context", JSONObject().put("client", client))
         return JSONObject(post(endpoint, body.toString()))
+    }
+
+    private fun searchResult(item: JSONObject): Track? {
+        val id = item.optJSONObject("playlistItemData")?.optString("videoId").orEmpty().ifEmpty { return null }
+        val columns = item.optJSONArray("flexColumns")?.objects().orEmpty()
+            .mapNotNull { it.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text") }
+        val title = columns.getOrNull(0)?.runs()?.joinToString("").orEmpty().ifEmpty { return null }
+        // "Artist & Artist • Album • 5:21"
+        val details = columns.getOrNull(1)?.runs().orEmpty()
+        return Track.onYouTube(
+            video = id,
+            title = title,
+            artist = artist(details),
+            duration = details.lastOrNull()?.let(::seconds) ?: 0,
+            thumbnail = thumbnail(item),
+        )
     }
 
     private fun queueItem(item: JSONObject): Track? {
@@ -49,29 +88,29 @@ class YouTubeMusic(private val post: (endpoint: String, body: String) -> String 
         private const val CLIENT_VERSION = "1.20261213.16.00"
         private const val SEPARATOR = " • "
         private val COVER_SIZE = Regex("=w\\d+-h\\d+")
+        private val VIDEO_LINK = Regex("(?:youtu\\.be/|youtube\\.com/(?:watch\\?(?:[^\\s#]*&)?v=|shorts/|live/|embed/))([\\w-]{11})")
+
+        /** The video id in a YouTube link, or null if the text holds none. */
+        fun videoId(text: String): String? = VIDEO_LINK.find(text)?.groupValues?.get(1)
 
         internal fun seconds(time: String): Int? {
             val parts = time.split(":").map { it.toIntOrNull() ?: return null }
             return if (parts.size in 2..3) parts.fold(0) { total, part -> total * 60 + part } else null
         }
 
-        internal fun postToYouTube(endpoint: String, body: String): String {
-            val connection = URL("https://music.youtube.com/youtubei/v1/$endpoint?prettyPrint=false").openConnection() as HttpURLConnection
-            try {
-                connection.connectTimeout = 15_000
-                connection.readTimeout = 20_000
-                connection.doOutput = true
-                connection.setRequestProperty("Content-Type", "application/json")
-                connection.setRequestProperty("Origin", "https://music.youtube.com")
-                connection.setRequestProperty("User-Agent", USER_AGENT)
-                connection.outputStream.use { it.write(body.toByteArray()) }
-                if (connection.responseCode != 200) throw IOException("YouTube Music answered ${connection.responseCode}")
-                return connection.inputStream.use { it.readBytes().decodeToString() }
-            } finally {
-                connection.disconnect()
+        private fun OkHttpClient.postToYouTube(endpoint: String, body: String): String {
+            val request = Request.Builder().url("https://music.youtube.com/youtubei/v1/$endpoint?prettyPrint=false")
+                .header("Origin", "https://music.youtube.com")
+                .header("User-Agent", USER_AGENT)
+                .post(body.toRequestBody(JSON))
+                .build()
+            return newCall(request).execute().use {
+                if (!it.isSuccessful) throw IOException("YouTube Music answered ${it.code}")
+                it.body.string()
             }
         }
 
+        private val JSON = "application/json".toMediaType()
         private const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36"
 

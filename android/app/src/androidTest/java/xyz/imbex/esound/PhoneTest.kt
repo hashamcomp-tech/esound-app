@@ -13,9 +13,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import xyz.imbex.esound.data.Track
 
 /**
- * Uses the app like a person would, with the website of this repository. The
+ * Uses the app like a person would, with the server of this repository. The
  * account "listener" already has the song "Uploaded" on that server.
  */
 @RunWith(AndroidJUnit4::class)
@@ -28,82 +29,91 @@ class PhoneTest {
     fun usesTheAccountAndPlaysOnThePhone() {
         fillOldLibrary()
         ActivityScenario.launch(MainActivity::class.java).use {
+            phone.waitForText("Sign in", 30)
+            phone.picture("sign-in")
             phone.signIn("listener")
 
             // The songs of version 1 join those of the account, and all get kept on the phone
-            phone.waitForPage("the whole library", 60, "state.songs.map(s => s.title).join() === 'Old two,Old one,Uploaded'")
-            phone.waitForPage("the old playlist", 20, "state.playlists.some(p => p.name === 'Road trip' && p.song_count === 1)")
-            phone.waitForPage("the kept songs", 60, "keptSongs.size === 3")
+            phone.waitFor("the whole library", 60) { phone.titles == listOf("Old two", "Old one", "Uploaded") }
+            assertEquals(listOf("Road trip" to 1), app.library.content.value!!.playlists.map { it.name to it.songs.size })
+            phone.waitFor("the kept songs", 60) { app.songs.kept.value.size == 3 }
             assertFalse("The file of the old app was not used", ONE in app.lookedUp)
-            assertTrue(TWO in app.lookedUp)
             assertFalse(app.getDatabasePath("library.db").exists())
             phone.picture("library")
 
-            device.wait(Until.findObject(By.text("Old two")), 15_000).click()
+            phone.tap("Old two")
             phone.waitForSong("Old two")
             phone.picture("playing")
 
             // Goes on with the screen off, more than once
             device.sleep()
-            phone.page("seekTo(57)")
+            phone.seekTo(57)
             phone.waitForSong("Old one", "the next song with the screen off")
-            phone.page("seekTo(57)")
+            phone.seekTo(57)
             phone.waitForSong("Uploaded", "one more song with the screen off")
 
             // Buttons of the lock screen and of headphones
-            phone.page("seekTo(0)") // Later in a song this button starts it over
+            phone.seekTo(0) // Later in a song this button starts it over
             phone.shell("cmd media_session dispatch previous")
             phone.waitForSong("Old one", "the previous song from the lock screen")
             phone.shell("cmd media_session dispatch pause")
-            phone.waitForPage("a pause from the lock screen", 10, "!state.isPlaying")
+            phone.waitFor("a pause from the lock screen", 10) { !app.player.now.value.playing }
             phone.shell("cmd media_session dispatch play")
             phone.waitForSong("Old one", "the song after the pause")
             phone.shell("cmd media_session dispatch next")
             phone.waitForSong("Uploaded", "the next song from the lock screen")
             device.wakeUp()
             phone.shell("wm dismiss-keyguard")
-            phone.page("openFullscreenPlayer()")
+            device.wait(Until.findObject(By.desc("Next song")), 15_000)
+            // The bar at the bottom comes after the list
+            device.findObjects(By.text("Uploaded")).last().click()
+            phone.waitFor("the large player", 10) { device.hasObject(By.desc("Close player")) }
             phone.picture("player")
             device.pressBack()
-            phone.waitForPage("Back to close the player", 5, "DOM.fsPlayer.overlay.classList.contains('hidden')")
+            phone.waitFor("Back to close the player", 5) { !device.hasObject(By.desc("Close player")) }
 
             // YouTube songs that aren't saved, one of which can't be played
             app.broken = "ccccccccccc"
-            phone.page(
-                """playFrom('foryou', [['bbbbbbbbbbb', 'Found one'], ['ccccccccccc', 'Broken'], ['ddddddddddd', 'Found two'], ['eeeeeeeeeee', 'Found three']]
-                .map(([id, title]) => toPreviewSong({ id, title, durationSeconds: 60 })), 0)""",
-            )
+            val found = listOf("bbbbbbbbbbb" to "Found one", "ccccccccccc" to "Broken", "ddddddddddd" to "Found two", "eeeeeeeeeee" to "Found three")
+            phone.inApp { player.play(found.map { (id, title) -> Track.onYouTube(id, title, "Someone", 60, null) }, 0, radio = true) }
             phone.waitForSong("Found one")
-            phone.page("seekTo(57)")
+            assertTrue("bbbbbbbbbbb" in app.lookedUp)
+            phone.seekTo(57)
             phone.waitForSong("Found two", "the song after a broken one", 60)
 
-            // The player doesn't need the page
-            phone.page("location.reload()")
-            phone.waitForPage("the reloaded page to show the song", 20, "state.isPlaying && state.currentSong.title === 'Found two' && !DOM.player.bar.classList.contains('hidden-player')")
-            for (view in listOf("foryou", "search", "download", "settings")) {
-                phone.page("switchView('$view')")
-                phone.picture(view)
+            for (tab in listOf("For You", "Discover", "Playlists")) {
+                phone.tap(tab)
+                phone.picture(tab.lowercase().replace(" ", ""))
             }
+            phone.tap("Road trip")
+            phone.waitForText("Old two")
+            phone.tap("Library")
+            phone.tapButton("Settings")
+            phone.waitForText("Signed in as listener")
+            phone.picture("settings")
+            device.pressBack()
         }
 
         // The screen is gone, and the music goes on
-        phone.page("seekTo(57)")
+        phone.seekTo(57)
         phone.waitForSong("Found three", "the next song without a screen")
-        phone.page("seekTo(57)")
+        phone.seekTo(57)
         phone.waitForSong("Similar one", "a recommended song after the last one")
         ActivityScenario.launch(MainActivity::class.java).use {
-            phone.waitForPage("the same page again", 10, "state.isPlaying && state.currentSong.title === 'Similar one'")
-            phone.page("deleteSong(state.songs.find(s => s.title === 'Old two').id)")
-            phone.waitForPage("the deleted song to go", 10, "state.songs.length === 2")
-            phone.waitFor("its file to go", 5) { !app.songs.audioFile(TWO).exists() }
+            phone.waitForText("Similar one")
+            phone.tapButton("More for Old two")
+            phone.tap("Remove from library")
+            phone.waitFor("the deleted song to go", 10) { phone.titles == listOf("Old one", "Uploaded") }
+            phone.waitFor("its file to go", 5) { !app.songs.file(TWO).exists() }
         }
 
         // A link shared from the YouTube app
-        val share = Intent(app, MainActivity::class.java).setAction(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "Listen: https://youtu.be/fffffffffff?si=1")
+        val share = Intent(app, MainActivity::class.java).setAction(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "Listen: https://youtu.be/ggggggggggg?si=1")
         ActivityScenario.launch<MainActivity>(share).use {
-            phone.waitForPage("the shared song", 20, "state.songs.some(s => s.youtube_id === 'fffffffffff')")
-            phone.waitFor("its file", 30) { app.songs.audioFile("fffffffffff").exists() }
-            assertEquals(app.recording.size.toLong(), app.songs.audioFile("fffffffffff").length())
+            phone.tapButton("Save this song")
+            phone.waitFor("the shared song", 20) { "Similar one" in phone.titles }
+            phone.waitFor("its file", 30) { app.songs.isKept("ggggggggggg") }
+            assertTrue(app.recording.contentEquals(app.songs.file("ggggggggggg").readBytes()))
         }
     }
 
