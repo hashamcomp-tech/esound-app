@@ -14,8 +14,6 @@
     <script src="pro.js" defer></script>
     <script src="settings.js" defer></script>
     <script src="history.js" defer></script>
-    <script src="privacy.js" defer></script>
-    <script src="analytics.js" defer></script>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22currentColor%22 stroke-width=%222%22><path d=%22M9 18V5l12-2v13%22/><circle cx=%226%22 cy=%2218%22 r=%223%22/><circle cx=%2218%22 cy=%2216%22 r=%223%22/></svg>">
 
     <!-- PWA -->
@@ -69,10 +67,6 @@
                     <label>Password</label>
                     <input type="password" id="signup-password" placeholder="min 6 characters" autocomplete="new-password" required>
                 </div>
-                <label class="terms-check">
-                    <input type="checkbox" id="signup-terms" required>
-                    <span>I agree to the <a href="/terms.html" target="_blank" rel="noopener">terms and privacy notice</a>, including the recording of how I use eSound.</span>
-                </label>
                 <div id="signup-error" class="auth-error"></div>
                 <button type="submit" class="auth-submit" id="signup-btn">Create Account</button>
             </form>
@@ -110,10 +104,6 @@
                 <button class="nav-btn hidden" data-view="pro" id="nav-pro">
                     <svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' class="nav-icon"><path d='M3 7l4.5 4L12 4l4.5 7L21 7l-2 12H5z'/></svg>
                     Pro
-                </button>
-                <button class="nav-btn hidden" data-view="analytics" id="nav-analytics">
-                    <svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' class="nav-icon"><path d='M4 20V10M10 20V4M16 20v-7M22 20H2'/></svg>
-                    Analytics
                 </button>
             </nav>
             <!-- Playlists section in sidebar -->
@@ -286,35 +276,6 @@
                     </label>
                     <p class="settings-note hidden" id="settings-note" role="status">Both are off, so songs you save are only listed in your library. They play from YouTube, and not offline.</p>
                 </section>
-                <section class="settings-card" aria-labelledby="settings-privacy">
-                    <h2 id="settings-privacy">Privacy</h2>
-                    <label class="setting">
-                        <span class="setting-text">
-                            <span class="setting-name">Usage data</span>
-                            <span class="setting-help" id="usage-data-help">Let the owner of eSound see what you play and search for, and on what device. Turning this off deletes what was recorded.</span>
-                        </span>
-                        <input type="checkbox" role="switch" class="switch" id="usage-data" aria-describedby="usage-data-help" disabled>
-                    </label>
-                    <div class="setting">
-                        <label class="setting-text" for="location-choice">
-                            <span class="setting-name">Location</span>
-                            <span class="setting-help" id="location-help">Checked when you open eSound. Approximate is within about 11 km.</span>
-                        </label>
-                        <select id="location-choice" class="setting-select" aria-describedby="location-help" disabled>
-                            <option value="off">Don't share</option>
-                            <option value="approximate">Approximate</option>
-                            <option value="exact">Exact</option>
-                        </select>
-                    </div>
-                    <p class="settings-terms"><a href="/terms.html" target="_blank" rel="noopener">Terms and privacy notice</a></p>
-                </section>
-            </div>
-
-            <div id="view-analytics" class="view hidden-view">
-                <div class="view-header">
-                    <h1>Analytics</h1>
-                </div>
-                <div id="analytics-content"></div>
             </div>
 
             <!-- Playlist Songs View -->
@@ -444,32 +405,6 @@
                     </button>
                     <input type="range" id="fs-volume-slider" min="0" max="100" value="80" class="volume-slider">
                 </div>
-            </div>
-        </div>
-
-        <!-- Asks for agreement to the terms, then what to share of the location -->
-        <div id="privacy-modal" class="modal-overlay hidden">
-            <div class="modal-card privacy-card" role="dialog" aria-modal="true" aria-labelledby="privacy-title" tabindex="-1">
-                <h3 id="privacy-title"></h3>
-                <div id="terms-step">
-                    <p>With your agreement, eSound records:</p>
-                    <ul>
-                        <li>when you sign in and open eSound</li>
-                        <li>what you play, save and search for</li>
-                        <li>your type of device and browser, language, time zone and screen size</li>
-                        <li>your location, only if you choose to share it</li>
-                    </ul>
-                    <p>The owner of this eSound can see this with your username. You can turn it off in Settings, which deletes it. Read the <a href="/terms.html" target="_blank" rel="noopener">terms and privacy notice</a>.</p>
-                    <button class="primary-btn" id="terms-agree">I agree</button>
-                    <button class="quiet-btn" id="terms-decline">Use eSound without this</button>
-                </div>
-                <div id="location-step">
-                    <p>The owner of this eSound will see it with your username. eSound checks it when you open it. You can change this in Settings.</p>
-                    <button class="quiet-btn" data-location="exact">Share exact location</button>
-                    <button class="quiet-btn" data-location="approximate">Share approximate location, within about 11 km</button>
-                    <button class="quiet-btn" data-location="off">Don't share</button>
-                </div>
-                <p id="privacy-error" class="auth-error" role="alert"></p>
             </div>
         </div>
 
