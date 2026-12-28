@@ -37,8 +37,8 @@ class YouTubeAccount(context: Context) {
     }
 
     companion object {
-        /** Where the person signs in, which leads to YouTube Music once done. */
-        const val SIGN_IN = "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F"
+        /** Where the person signs in, which leads to YouTube once done. */
+        const val SIGN_IN = "https://accounts.google.com/ServiceLogin?service=youtube&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2F"
         private const val YEAR_S = 365L * 24 * 3600
 
         internal fun isSignedIn(header: String) = Regex("(^|; )(__Secure-3PAPISID|SAPISID)=").containsMatchIn(header)

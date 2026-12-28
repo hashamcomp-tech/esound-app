@@ -60,8 +60,8 @@ android {
         applicationId = "xyz.imbex.esound"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9
-        versionName = "3.3"
+        versionCode = 10
+        versionName = "3.4"
         testInstrumentationRunner = "xyz.imbex.esound.TestRunner"
         buildConfigField("String", "YTDLP_VERSION", "\"$ytdlpVersion\"")
         buildConfigField("String", "WEBSITE", "\"$website\"")
