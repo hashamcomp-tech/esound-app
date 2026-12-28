@@ -12,6 +12,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
+import xyz.imbex.esound.data.AudioSources
 import xyz.imbex.esound.youtube.AudioFinder
 import xyz.imbex.esound.youtube.AudioLocation
 import xyz.imbex.esound.youtube.DirectLookup
@@ -29,6 +30,13 @@ class TestRunner : AndroidJUnitRunner() {
  */
 class TestApp : ESoundApp() {
     override val address = BuildConfig.TEST_WEBSITE
+
+    override fun onCreate() {
+        // The test server gets songs from YouTube itself, which YouTube refuses for GitHub's computers,
+        // so the tests ask the phone's YouTube (a recording here) before the server.
+        settings.setAudioSources(AudioSources(youTubeFirst = true))
+        super.onCreate()
+    }
 
     /** The id of a song whose audio can't be found. */
     @Volatile var broken: String? = null
