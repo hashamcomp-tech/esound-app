@@ -25,6 +25,7 @@ import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
+import xyz.imbex.esound.data.AudioSources
 import xyz.imbex.esound.data.PhoneSongs
 import xyz.imbex.esound.data.Track
 import xyz.imbex.esound.youtube.AudioFinder
@@ -49,6 +50,8 @@ class SongAudio(
     client: OkHttpClient,
     /** Asks the server where a song that isn't saved can be streamed, and returns that path. */
     private val streamPathOf: (video: String) -> String,
+    /** Which places may be used, as set in the app's settings. */
+    private val allowed: () -> AudioSources,
 ) : DataSource.Factory {
     private enum class Place { PHONE, SERVER_COPY, SERVER_FETCH, SERVER_STREAM, YOUTUBE }
 
@@ -126,13 +129,15 @@ class SongAudio(
     private fun placesOf(uri: Uri, keeping: Boolean): List<Place> {
         val key = uri.key
         if (!keeping && songs.isKept(key)) return listOf(Place.PHONE)
-        val all = when {
-            uri.fileName != null && uri.isUpload -> listOf(Place.SERVER_COPY)
-            // The server's copy is a file that is already there. Getting a song from YouTube through the
-            // computer at home takes longest, so the phone tries YouTube itself first.
-            uri.fileName != null -> listOf(Place.SERVER_COPY, Place.YOUTUBE, Place.SERVER_FETCH)
-            else -> listOf(Place.YOUTUBE, Place.SERVER_STREAM)
-        }
+        val sources = allowed()
+        // The server's copy is a file that is already there. Getting a song from YouTube through the
+        // computer at home takes longest, so by default the phone tries YouTube itself first.
+        val fetches = listOfNotNull(
+            Place.YOUTUBE.takeIf { sources.youTube && uri.isYouTube },
+            (if (uri.fileName != null) Place.SERVER_FETCH else Place.SERVER_STREAM).takeIf { sources.serverFetches && uri.isYouTube },
+        ).let { if (sources.youTubeFirst) it else it.reversed() }
+        val all = listOfNotNull(Place.SERVER_COPY.takeIf { sources.serverCopies && uri.fileName != null }) + fetches
+        if (all.isEmpty()) throw IOException("The settings allow no place that has this song")
         val bad = failed[key].orEmpty()
         return all.filter { it !in bad }.ifEmpty { failed.remove(key); all }
     }
@@ -209,6 +214,6 @@ class SongAudio(
 
         private val Uri.key get() = getQueryParameter("key")!!
         private val Uri.fileName get() = getQueryParameter("file")
-        private val Uri.isUpload get() = getQueryParameter("upload") != null
+        private val Uri.isYouTube get() = getQueryParameter("upload") == null
     }
 }

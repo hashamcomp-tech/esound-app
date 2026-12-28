@@ -60,7 +60,7 @@ open class ESoundApp : Application() {
     val server by lazy { Server(http, address, account) }
     val library by lazy { Library(this, server, account, OldLibrary(this)) }
     val songs by lazy { PhoneSongs(this) }
-    val audio by lazy { SongAudio(this, address, songs, finder, http, ::streamPath) }
+    val audio by lazy { SongAudio(this, address, songs, finder, http, ::streamPath) { settings.audioSources.value } }
     val player by lazy { PhonePlayer(this, scope, audio, youTube) }
     val keeper by lazy { SongKeeper(scope, songs, audio, mayLoad = { !player.needsNetwork }, mayFill = ::mayFill) }
 

@@ -20,12 +20,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import xyz.imbex.esound.BuildConfig
+import xyz.imbex.esound.data.AudioSources
 
 @Composable
 fun SettingsScreen(model: AppViewModel, onBack: () -> Unit, onYouTubeSignIn: () -> Unit) {
@@ -53,12 +57,34 @@ fun SettingsScreen(model: AppViewModel, onBack: () -> Unit, onYouTubeSignIn: () 
                 Modifier.clickable(onClick = onYouTubeSignIn),
             )
         }
+        Advanced(model)
         Entry("Open the website", "For eSound Pro and other account settings", Modifier.clickable { browser.openUri(model.website) })
         Entry("Sign out", "Songs stay on this phone", Modifier.clickable {
             onBack()
             model.signOut()
         })
         Entry("eSound ${BuildConfig.VERSION_NAME}", "")
+    }
+}
+
+/** Where songs that aren't on this phone come from. */
+@Composable
+private fun Advanced(model: AppViewModel) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    val sources by model.settings.audioSources.collectAsState()
+    fun change(new: AudioSources) = model.settings.setAudioSources(new)
+    Entry("Advanced", if (open) "Where songs that aren't on this phone come from" else "Tap to choose where songs come from", Modifier.clickable { open = !open })
+    if (!open) return
+    Switchable("Server copies of saved songs", "Play and keep saved songs from the files on your server", sources.serverCopies) { change(sources.copy(serverCopies = it)) }
+    Switchable("YouTube on this phone", "The phone gets new songs from YouTube itself", sources.youTube) { change(sources.copy(youTube = it)) }
+    Switchable("Server and Mac", "Your server gets new songs from YouTube, or through your Mac when YouTube refuses it", sources.serverFetches) { change(sources.copy(serverFetches = it)) }
+    Switchable(
+        "YouTube on this phone first",
+        if (sources.youTubeFirst) "Then the server and Mac if YouTube refuses the phone" else "The server and Mac first, then YouTube on this phone",
+        sources.youTubeFirst,
+    ) { change(sources.copy(youTubeFirst = it)) }
+    if (!sources.youTube && !sources.serverFetches) {
+        Text("With both off, only songs on this phone and the server's copies play.", Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.error)
     }
 }
 
