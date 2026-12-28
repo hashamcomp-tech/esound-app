@@ -74,6 +74,9 @@ async function initialize() {
     if (!userColumns.includes(name)) db.exec(`ALTER TABLE users ADD COLUMN ${name} ${type}`);
   }
 
+  // Migration: the file name of the user's profile photo, in the avatars folder
+  if (!userColumns.includes('avatar')) db.exec('ALTER TABLE users ADD COLUMN avatar TEXT');
+
   // What people who agreed to it do in eSound. at is in milliseconds, and
   // details is JSON whose fields depend on the type.
   db.exec(`
@@ -192,7 +195,7 @@ function getAllUsernames() {
 }
 
 function updateUser(id, fields) {
-  const allowed = ['username', 'email', 'password_hash', 'cloud_sync', 'terms_version', 'terms_at', 'usage_data', 'location_choice'];
+  const allowed = ['username', 'email', 'password_hash', 'cloud_sync', 'terms_version', 'terms_at', 'usage_data', 'location_choice', 'avatar'];
   const sets = [];
   const values = [];
   for (const [key, val] of Object.entries(fields)) {

@@ -36,6 +36,7 @@ function copyToServer(userId) {
 const app = express();
 const PORT = process.env.PORT || 3000;
 const downloadsDir = process.env.ESOUND_DOWNLOADS_DIR || path.join(config.dataDir, 'downloads');
+const avatarsDir = process.env.ESOUND_AVATARS_DIR || path.join(config.dataDir, 'avatars');
 
 // ─── Stream URL Cache ─────────────────────────────────────────────────────────
 // Resolved YouTube stream URLs are valid for several hours. Caching them by
@@ -144,6 +145,9 @@ function streamPath(videoId) {
 if (!fs.existsSync(downloadsDir)) {
   fs.mkdirSync(downloadsDir, { recursive: true });
 }
+if (!fs.existsSync(avatarsDir)) {
+  fs.mkdirSync(avatarsDir, { recursive: true });
+}
 
 const publicDir = path.join(__dirname, 'public');
 
@@ -176,6 +180,11 @@ app.get('/audio/live/:filename', async (req, res) => {
 // "private" stops shared caches, such as Cloudflare's, from keeping the songs.
 app.use('/audio', express.static(downloadsDir, {
   setHeaders: res => res.setHeader('Cache-Control', 'private, max-age=0')
+}));
+// Profile photos. The file name changes whenever the photo does, so it is safe
+// for a browser to keep each one.
+app.use('/avatars', express.static(avatarsDir, {
+  setHeaders: res => res.setHeader('Cache-Control', 'private, max-age=86400')
 }));
 
 // CORS: the web app is served from this same server, so it needs no CORS
@@ -284,7 +293,7 @@ app.post('/api/auth/signup', async (req, res) => {
     analytics.record(req, id, 'signup');
 
     const token = jwt.sign({ id, username }, JWT_SECRET, { expiresIn: '30d' });
-    res.json({ token, user: { id, username, email: email || null } });
+    res.json({ token, user: { id, username, email: email || null, avatar: null } });
   } catch (error) {
     console.error('Signup error:', error);
     res.status(500).json({ error: error.message });
@@ -313,7 +322,7 @@ app.post('/api/auth/login', async (req, res) => {
 
     analytics.record(req, user.id, 'signin');
     const token = jwt.sign({ id: user.id, username: user.username }, JWT_SECRET, { expiresIn: '30d' });
-    res.json({ token, user: { id: user.id, username: user.username, email: user.email } });
+    res.json({ token, user: { id: user.id, username: user.username, email: user.email, avatar: avatarUrl(user.avatar) } });
   } catch (error) {
     console.error('Login error:', error);
     res.status(500).json({ error: error.message });
@@ -323,7 +332,56 @@ app.post('/api/auth/login', async (req, res) => {
 app.get('/api/auth/me', requireAuth, (req, res) => {
   const user = db.getUserById(req.user.id);
   if (!user) return res.status(404).json({ error: 'User not found' });
-  res.json({ id: user.id, username: user.username, email: user.email });
+  res.json({ id: user.id, username: user.username, email: user.email, avatar: avatarUrl(user.avatar) });
+});
+
+// ─── Profile photo ─────────────────────────────────────────────────────────────
+
+// Where a profile photo is served, or null for an account that has none.
+function avatarUrl(filename) {
+  return filename ? `/avatars/${filename}` : null;
+}
+
+const IMAGE_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' };
+
+// Photos are kept in memory, not written straight to disk, so an image that is
+// too large or of the wrong type never lands in the avatars folder.
+const uploadPhoto = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  fileFilter: (req, file, cb) => cb(null, Object.hasOwn(IMAGE_TYPES, file.mimetype))
+}).single('photo');
+
+function removeAvatarFile(filename) {
+  if (filename) fs.rm(path.join(avatarsDir, filename), { force: true }, () => {});
+}
+
+app.post('/api/profile/photo', requireAuth, (req, res) => {
+  uploadPhoto(req, res, (err) => {
+    if (err) return res.status(err.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: 'That photo is too large. The most is 5 MB.' });
+    if (!req.file) return res.status(400).json({ error: 'Choose a photo that is a JPEG, PNG, WebP or GIF image.' });
+    const user = db.getUserById(req.user.id);
+    if (!user) return res.status(404).json({ error: 'User not found' });
+
+    const filename = `${crypto.randomUUID()}.${IMAGE_TYPES[req.file.mimetype]}`;
+    try {
+      fs.writeFileSync(path.join(avatarsDir, filename), req.file.buffer);
+    } catch (error) {
+      console.error('Could not save a profile photo:', error);
+      return res.status(500).json({ error: 'Could not save that photo. Please try again.' });
+    }
+    removeAvatarFile(user.avatar); // The old one, now replaced
+    db.updateUser(user.id, { avatar: filename });
+    res.json({ avatar: avatarUrl(filename) });
+  });
+});
+
+app.delete('/api/profile/photo', requireAuth, (req, res) => {
+  const user = db.getUserById(req.user.id);
+  if (!user) return res.status(404).json({ error: 'User not found' });
+  removeAvatarFile(user.avatar);
+  db.updateUser(user.id, { avatar: null });
+  res.json({ avatar: null });
 });
 
 // ─── Settings ─────────────────────────────────────────────────────────────────

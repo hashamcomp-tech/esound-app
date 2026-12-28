@@ -1919,3 +1919,24 @@ input[type=range]:focus {
 .usage-table th, .usage-table td { padding: 10px 16px 10px 0; border-bottom: 1px solid var(--border-hover); vertical-align: top; }
 .usage-table td { min-width: 90px; overflow-wrap: anywhere; }
 .usage-note { color: #9a97ad; font-size: 0.88rem; }
+
+/* ─── Profile photo ───────────────────────────────────────────────────────── */
+
+.profile-photo-row { display: flex; align-items: center; gap: 16px; margin-bottom: 20px; }
+.profile-photo {
+  flex-shrink: 0;
+  width: 72px; height: 72px;
+  border-radius: 50%;
+  background: var(--accent-dim) center/cover no-repeat;
+  color: var(--accent);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 1.8rem; font-weight: 600; text-transform: uppercase;
+  overflow: hidden;
+}
+.profile-photo-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.profile-photo-actions .quiet-btn { width: auto; margin-top: 0; padding: 8px 16px; font-size: 0.85rem; }
+.profile-photo-actions .quiet-btn.hidden { display: none; }
+
+/* The round avatar in the sidebar can now hold a photo */
+.user-avatar { background-size: cover; background-position: center; overflow: hidden; }
+.user-avatar.has-photo { color: transparent; }

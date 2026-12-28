@@ -8,6 +8,7 @@ const request = require('supertest');
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'esound-test-'));
 process.env.ESOUND_DB_PATH = path.join(tmpDir, 'test.db');
 process.env.ESOUND_DOWNLOADS_DIR = path.join(tmpDir, 'downloads');
+process.env.ESOUND_AVATARS_DIR = path.join(tmpDir, 'avatars');
 process.env.JWT_SECRET = 'test-secret-that-is-at-least-32-characters-long';
 
 const app = require('../server');

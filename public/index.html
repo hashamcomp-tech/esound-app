@@ -15,6 +15,7 @@
     <script src="settings.js" defer></script>
     <script src="history.js" defer></script>
     <script src="privacy.js" defer></script>
+    <script src="profile.js" defer></script>
     <script src="analytics.js" defer></script>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22currentColor%22 stroke-width=%222%22><path d=%22M9 18V5l12-2v13%22/><circle cx=%226%22 cy=%2218%22 r=%223%22/><circle cx=%2218%22 cy=%2216%22 r=%223%22/></svg>">
 
@@ -261,6 +262,16 @@
                 </div>
                 <section class="settings-card" aria-labelledby="settings-account">
                     <h2 id="settings-account">Account</h2>
+                    <div class="profile-photo-row">
+                        <span class="profile-photo" id="settings-avatar" aria-hidden="true"></span>
+                        <div class="profile-photo-actions">
+                            <button type="button" class="quiet-btn" id="choose-photo-btn">Choose photo</button>
+                            <button type="button" class="quiet-btn hidden" id="take-photo-btn">Take photo</button>
+                            <button type="button" class="quiet-btn hidden" id="remove-photo-btn">Remove photo</button>
+                            <input type="file" id="photo-choose" accept="image/jpeg,image/png,image/webp,image/gif" hidden>
+                            <input type="file" id="photo-camera" accept="image/*" capture="user" hidden>
+                        </div>
+                    </div>
                     <dl class="settings-account">
                         <dt>Username</dt>
                         <dd id="settings-username"></dd>

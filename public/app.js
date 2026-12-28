@@ -150,7 +150,7 @@ function showApp(user) {
     document.getElementById('app').classList.remove('hidden');
     // Update sidebar user display
     document.getElementById('user-name').textContent = user.username;
-    document.getElementById('user-avatar').textContent = user.username[0];
+    showAvatar(user);
     refreshForYouIfStale();
     loadPro();
     loadSearchHistory();

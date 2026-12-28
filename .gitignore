@@ -15,3 +15,6 @@ esound.db.before-import-*
 .domain
 .home-key
 .home-worker.json*
+
+# Profile photos (kept in the data folder, not committed)
+avatars/

@@ -33,6 +33,7 @@ const SHELL_ASSETS = [
   '/history.js',
   '/privacy.js',
   '/analytics.js',
+  '/profile.js',
   '/styles.css',
   '/manifest.json',
   '/icon-192.png',

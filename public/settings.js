@@ -32,6 +32,7 @@ async function openSettings() {
     switchView('settings');
     document.getElementById('settings-username').textContent = auth.user?.username || '';
     document.getElementById('settings-email').textContent = auth.user?.email || 'None';
+    renderProfilePhoto();
     if ('caches' in window) await loadLocalDownloads();
     renderSettings();
     renderPrivacySettings();
