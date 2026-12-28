@@ -29,7 +29,8 @@ class Server(private val http: OkHttpClient, private val address: String, privat
         account.signIn(call("POST", "auth/signup", details).getString("token"))
     }
 
-    suspend fun songs(): List<Track> = call("GET", "songs").getJSONArray("songs").objects().map(Track::from)
+    /** Newest first. Turned around here, because the server gives songs saved in the same second oldest first either way. */
+    suspend fun songs(): List<Track> = call("GET", "songs?sort=oldest").getJSONArray("songs").objects().map(Track::from).reversed()
 
     /** Adds a song to the account and returns it as saved. */
     suspend fun save(track: Track): Track {
