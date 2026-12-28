@@ -141,6 +141,7 @@ function logout() {
     clearPro();
     clearSettings();
     clearSearchHistory();
+    clearPrivacy();
 }
 
 function showApp(user) {
@@ -153,6 +154,7 @@ function showApp(user) {
     refreshForYouIfStale();
     loadPro();
     loadSearchHistory();
+    loadPrivacy();
 }
 
 async function checkAuth() {
@@ -181,6 +183,7 @@ const state = {
     songs: [],             // The library as listed on screen
     queue: new PlayQueue(), // What is playing and what comes next (queue.js)
     currentSong: null,
+    playToRecord: null,    // The current song until its first sound, for analytics.js
     isPlaying: false,
     currentSort: 'recent',
     currentView: 'library',
@@ -215,7 +218,8 @@ const DOM = {
         search: document.getElementById('view-search'),
         download: document.getElementById('view-download'),
         pro: document.getElementById('view-pro'),
-        settings: document.getElementById('view-settings')
+        settings: document.getElementById('view-settings'),
+        analytics: document.getElementById('view-analytics')
     },
     nav: {
         btns: document.querySelectorAll('.nav-btn'),
@@ -441,7 +445,7 @@ function setupAuthListeners() {
             const res = await fetch('/api/auth/signup', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ username, email, password })
+                body: JSON.stringify({ username, email, password, acceptTerms: document.getElementById('signup-terms').checked })
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || 'Signup failed');
@@ -714,6 +718,7 @@ function switchView(viewName) {
 
     refreshForYouIfStale();
     if (viewName === 'search') loadSearchHistory(); // Another device may have added to it
+    if (viewName === 'analytics') loadAnalytics();
 }
 
 function openMobileSidebar() {
@@ -1295,6 +1300,7 @@ function onPlaying() {
     releaseLockScreen();
     state.failedInARow = 0;
     recordSearchPlay(state.currentSong);
+    recordPlay(state.currentSong);
     sendSyncMessage('PAUSE_SYNC');
     updatePlayButtonUI();
     updatePlayerUI();
@@ -1622,6 +1628,7 @@ function playFrom(source, songs, index) {
 function playSong(song) {
     state.queue.moveTo(song);
     state.currentSong = song;
+    state.playToRecord = song;
     
     state.isPlaying = true;
     holdLockScreen();

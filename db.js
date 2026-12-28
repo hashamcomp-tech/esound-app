@@ -67,6 +67,28 @@ async function initialize() {
     db.exec('ALTER TABLE users ADD COLUMN cloud_sync INTEGER NOT NULL DEFAULT 1');
   }
 
+  // Migration: the terms this user answered last and when they agreed (see
+  // analytics.js), whether their usage is recorded, and what they share of
+  // their location: 'off', 'approximate' or 'exact'. All empty until asked.
+  for (const [name, type] of Object.entries({ terms_version: 'INTEGER', terms_at: 'INTEGER', usage_data: 'INTEGER', location_choice: 'TEXT' })) {
+    if (!userColumns.includes(name)) db.exec(`ALTER TABLE users ADD COLUMN ${name} ${type}`);
+  }
+
+  // What people who agreed to it do in eSound. at is in milliseconds, and
+  // details is JSON whose fields depend on the type.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS events (
+      id INTEGER PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      type TEXT NOT NULL,
+      at INTEGER NOT NULL,
+      device TEXT,
+      details TEXT NOT NULL DEFAULT '{}'
+    )
+  `);
+  db.exec('CREATE INDEX IF NOT EXISTS events_by_user ON events (user_id, type, at)');
+  db.exec('CREATE INDEX IF NOT EXISTS events_by_time ON events (at)');
+
   // Payments for the Pro plan. status is 'pending', 'paid' or 'failed', amount
   // is in the currency's smallest unit (paisa), and times are in milliseconds.
   db.exec(`
@@ -157,6 +179,10 @@ function getUserById(id) {
   return one('SELECT * FROM users WHERE id = ?', [id]);
 }
 
+function getOldestUser() {
+  return one('SELECT * FROM users ORDER BY created_at, rowid LIMIT 1');
+}
+
 function getUserCount() {
   return one('SELECT COUNT(*) as count FROM users').count;
 }
@@ -166,7 +192,7 @@ function getAllUsernames() {
 }
 
 function updateUser(id, fields) {
-  const allowed = ['username', 'email', 'password_hash', 'cloud_sync'];
+  const allowed = ['username', 'email', 'password_hash', 'cloud_sync', 'terms_version', 'terms_at', 'usage_data', 'location_choice'];
   const sets = [];
   const values = [];
   for (const [key, val] of Object.entries(fields)) {
@@ -356,6 +382,64 @@ function deleteSearchPlay(videoId, userId) {
   run('DELETE FROM search_plays WHERE video_id = ? AND user_id = ?', [videoId, userId]);
 }
 
+// ─── Usage functions ──────────────────────────────────────────────────────────
+
+function addEvent({ user_id, type, at, device, details }) {
+  run('INSERT INTO events (user_id, type, at, device, details) VALUES (?, ?, ?, ?, ?)', [user_id, type, at, device, details]);
+}
+
+// Deletes everything recorded about a user, or only one type of it.
+function deleteEvents(userId, type = null) {
+  run('DELETE FROM events WHERE user_id = ? AND (? IS NULL OR type = ?)', [userId, type, type]);
+}
+
+function deleteEventsBefore(time) {
+  run('DELETE FROM events WHERE at < ?', [time]);
+}
+
+function getEventTotals(since) {
+  return one(
+    `SELECT COUNT(DISTINCT user_id) AS activePeople,
+            COUNT(CASE WHEN type = 'play' THEN 1 END) AS plays,
+            COUNT(CASE WHEN type = 'search' THEN 1 END) AS searches
+     FROM events WHERE at >= ?`,
+    [since]
+  );
+}
+
+function getTopSongs(since) {
+  return all(
+    `SELECT json_extract(details, '$.title') AS title, json_extract(details, '$.artist') AS artist, COUNT(*) AS plays
+     FROM events WHERE type = 'play' AND at >= ?
+     GROUP BY 1, 2 ORDER BY plays DESC, MAX(at) DESC LIMIT 10`,
+    [since]
+  );
+}
+
+// Every user with what is known about them, the latest active first.
+function getUsage() {
+  return all(`
+    SELECT u.username, u.created_at, u.terms_version, u.usage_data,
+      (SELECT MAX(at) FROM events WHERE user_id = u.id) AS last_seen,
+      (SELECT device FROM events WHERE user_id = u.id ORDER BY at DESC, id DESC LIMIT 1) AS device,
+      (SELECT COUNT(*) FROM events WHERE user_id = u.id AND type = 'play') AS plays,
+      place.details AS place, place.at AS place_at
+    FROM users u
+    LEFT JOIN events place ON place.id =
+      (SELECT id FROM events WHERE user_id = u.id AND type = 'location' ORDER BY at DESC, id DESC LIMIT 1)
+    ORDER BY last_seen IS NULL, last_seen DESC, u.created_at
+  `);
+}
+
+// Locations are left out: the list of people has the latest one.
+function getRecentEvents(limit) {
+  return all(
+    `SELECT u.username, e.type, e.at, e.device, e.details FROM events e JOIN users u ON u.id = e.user_id
+     WHERE e.type != 'location' ORDER BY e.at DESC, e.id DESC LIMIT ?`,
+    [limit]
+  );
+}
+
 // ─── Playlist functions ─────────────────────────────────────────────────
 
 function createPlaylist({ id, user_id, name }) {
@@ -408,6 +492,7 @@ module.exports = {
   getUserByEmail,
   getUserByUsername,
   getUserById,
+  getOldestUser,
   getUserCount,
   getAllUsernames,
   updateUser,
@@ -435,6 +520,14 @@ module.exports = {
   getSearchPlays,
   addSearchPlay,
   deleteSearchPlay,
+  // usage
+  addEvent,
+  deleteEvents,
+  deleteEventsBefore,
+  getEventTotals,
+  getTopSongs,
+  getUsage,
+  getRecentEvents,
   // migration
   _migrateToAdmin,
   // playlists

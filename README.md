@@ -57,6 +57,7 @@ Set these as environment variables, or put the camelCase keys in an `esound.conf
 | `YTDLP_PLAYER_CLIENTS` | `playerClients` | `default` | YouTube player clients yt-dlp tries. `default` lets yt-dlp choose |
 | `ESOUND_DATA_DIR` | | the app folder (`/data` in the Docker image) | Where the database, songs and login secret are kept |
 | `ESOUND_DB_PATH` | | `esound.db` in the data folder | SQLite database file |
+| `ESOUND_OWNER` | `owner` | the oldest account | Username that can open the Analytics page |
 | `PORT` | | `3000` | HTTP port |
 | `JWT_SECRET` | | generated into `.jwt-secret` | Secret used to sign login tokens (see Security settings) |
 
@@ -101,6 +102,14 @@ Click your name at the bottom of the sidebar. Under **Advanced settings**:
 - **Cloud sync** decides whether the server keeps a copy of songs you save. It applies to your account. Your song list and playlists are on every device either way. When Pro is on sale, it needs Pro.
 
 Turning one off deletes nothing: songs already in the browser or on the server stay. Turning cloud sync on also copies the songs saved while it was off. With both off, saved songs are only listed, and play from YouTube.
+
+## Analytics and terms
+
+The owner's account has an **Analytics** page in the sidebar: active people, songs played, devices, and the location of those who share it. The owner is the oldest account, unless `ESOUND_OWNER` names another existing one.
+
+Nothing is recorded about anyone until they agree to the terms (`public/terms.html`). New users agree when they sign up on the website. Everyone else, including people who signed up in the Android app, is asked once and can say no. Each person then chooses to share their exact location, an approximate one (rounded to about 11 km) or none. Under **Settings > Privacy** they can change this, and turning usage data off deletes theirs. Everything is deleted after a year.
+
+If you change what is recorded, change the terms too and raise `TERMS_VERSION` in `analytics.js`, so that everyone is asked again.
 
 ## Run it without your own computer
 
@@ -219,6 +228,7 @@ npm run scrape -- <youtube-url>
 ├── stream-proxy.js      # Relays preview audio from YouTube
 ├── song-saver.js        # Makes the server's copy of saved songs in the background
 ├── pro.js               # Pro plan: who has it, and payments
+├── analytics.js         # Usage analytics: what is recorded, and who can see it
 ├── payments/jazzcash.js # JazzCash checkout and result checks
 ├── scripts/library.js   # Moves or backs up a whole library
 ├── Dockerfile, fly.toml, compose.yaml  # Always-on hosting
@@ -227,5 +237,5 @@ npm run scrape -- <youtube-url>
 ├── bin/esound           # Management CLI
 ├── setup-autostart.sh   # macOS launchd server setup
 ├── setup-tunnel.sh      # macOS launchd Cloudflare tunnel setup
-└── public/              # PWA frontend (index.html, app.js, pro.js, settings.js, history.js, queue.js, styles.css, sw.js, manifest.json)
+└── public/              # PWA frontend (index.html, app.js, pro.js, settings.js, history.js, privacy.js, analytics.js, queue.js, terms.html, styles.css, sw.js, manifest.json)
 ```
