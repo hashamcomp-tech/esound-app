@@ -131,7 +131,7 @@ class SongAudio(
         if (!keeping && songs.isKept(key)) return listOf(Place.PHONE)
         val sources = allowed()
         // The server's copy is a file that is already there. Getting a song from YouTube through the
-        // computer at home takes longest, so by default the phone tries YouTube itself first.
+        // computer at home takes longest, so the phone can try YouTube itself first (off by default).
         val fetches = listOfNotNull(
             Place.YOUTUBE.takeIf { sources.youTube && uri.isYouTube },
             (if (uri.fileName != null) Place.SERVER_FETCH else Place.SERVER_STREAM).takeIf { sources.serverFetches && uri.isYouTube },

@@ -13,7 +13,7 @@ data class AudioSources(
     /** The server, which gets songs from YouTube itself or through the computer at home. */
     val serverFetches: Boolean = true,
     /** Whether the phone asks YouTube before the server does. */
-    val youTubeFirst: Boolean = true,
+    val youTubeFirst: Boolean = false,
 )
 
 /** What can be switched on and off on this phone. */
@@ -26,7 +26,7 @@ class Settings(context: Context) {
             serverCopies = prefs.getBoolean("server_copies", true),
             youTube = prefs.getBoolean("youtube", true),
             serverFetches = prefs.getBoolean("server_fetches", true),
-            youTubeFirst = prefs.getBoolean("youtube_first", true),
+            youTubeFirst = prefs.getBoolean("youtube_first", false),
         ),
     )
 
