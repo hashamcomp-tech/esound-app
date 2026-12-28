@@ -14,6 +14,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
 import xyz.imbex.esound.youtube.AudioFinder
 import xyz.imbex.esound.youtube.AudioLocation
+import xyz.imbex.esound.youtube.DirectLookup
 import xyz.imbex.esound.youtube.YouTubeMusic
 
 @Suppress("unused") // Named in build.gradle.kts
@@ -31,6 +32,9 @@ class TestApp : ESoundApp() {
 
     /** The id of a song whose audio can't be found. */
     @Volatile var broken: String? = null
+
+    /** The id of a song that YouTube refuses with its check for bots. */
+    @Volatile var refused: String? = null
 
     /** The songs that were looked up on YouTube. */
     val lookedUp: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -56,6 +60,7 @@ class TestApp : ESoundApp() {
         override fun find(id: String, format: String?): AudioLocation {
             lookedUp += id
             if (id == broken) throw IOException("Broken for the test")
+            if (id == refused) throw DirectLookup.NotTrusted()
             return AudioLocation(youTubeAudio.url("/$id").toString(), emptyMap(), "140", recording.size.toLong(), Long.MAX_VALUE)
         }
 

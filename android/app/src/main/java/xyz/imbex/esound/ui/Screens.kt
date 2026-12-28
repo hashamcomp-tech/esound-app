@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -40,14 +39,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.flow.distinctUntilChanged
 import xyz.imbex.esound.data.LibraryContent
 import xyz.imbex.esound.data.Playlist
 import xyz.imbex.esound.data.Track
@@ -118,20 +115,11 @@ fun LibraryScreen(model: AppViewModel, onSettings: () -> Unit) {
     }
 }
 
-/** Has the songs on the screen looked up, so they start sooner when they are tapped. */
-@Composable
-private fun LookAhead(model: AppViewModel, list: LazyListState, songs: List<Track>) = LaunchedEffect(songs) {
-    if (songs.isEmpty()) return@LaunchedEffect
-    val byKey = songs.associateBy { it.key }
-    snapshotFlow { list.layoutInfo.visibleItemsInfo.mapNotNull { byKey[it.key] } }.distinctUntilChanged().collect(model::lookAhead)
-}
-
 @Composable
 fun ForYouScreen(model: AppViewModel) {
     // Loads again for another account
     LaunchedEffect(model.forYou) { if (model.forYou == Loadable.Empty) model.loadForYou() }
     val list = rememberLazyListState()
-    LookAhead(model, list, (model.forYou as? Loadable.Loaded)?.value.orEmpty().flatMap { it.songs })
     LazyColumn(Modifier.fillMaxSize(), list) {
         item(key = "header") {
             Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -175,7 +163,6 @@ fun DiscoverScreen(model: AppViewModel) {
         model.search(text, source)
     }
     val list = rememberLazyListState()
-    LookAhead(model, list, (model.results as? Loadable.Loaded)?.value.orEmpty())
     LazyColumn(Modifier.fillMaxSize(), list) {
         item(key = "header") {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -115,6 +115,17 @@ class PhoneTest {
             phone.waitFor("its file", 30) { app.songs.isKept("ggggggggggg") }
             assertTrue(app.recording.contentEquals(app.songs.file("ggggggggggg").readBytes()))
         }
+
+        // A song that YouTube refuses to the app plays in YouTube's own player
+        app.refused = "hhhhhhhhhhh"
+        ActivityScenario.launch(MainActivity::class.java).use {
+            phone.inApp { player.play(listOf(Track.onYouTube("hhhhhhhhhhh", "Refused", "Someone", 60, null)), 0) }
+            phone.waitForText("Playing on YouTube")
+            assertFalse(app.player.now.value.playing)
+            phone.picture("on-youtube")
+            device.pressBack()
+            phone.waitFor("YouTube's player to close", 5) { !device.hasObject(By.text("Playing on YouTube")) }
+        }
     }
 
     /** What version 1 of the app left on the phone: two songs, one of them with its audio. */

@@ -2,7 +2,6 @@ package xyz.imbex.esound.playback
 
 import android.content.Context
 import android.net.Uri
-import android.util.Log
 import androidx.annotation.OptIn
 import androidx.core.net.toUri
 import androidx.media3.common.C
@@ -22,8 +21,6 @@ import java.io.File
 import java.io.IOException
 import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.OkHttpClient
 import xyz.imbex.esound.data.PhoneSongs
 import xyz.imbex.esound.data.Track
@@ -60,8 +57,6 @@ class SongAudio(
         LeastRecentlyUsedCacheEvictor(CACHE_BYTES),
         StandaloneDatabaseProvider(context),
     )
-    private val lookAhead = Executors.newSingleThreadExecutor()
-    private val preparing = AtomicInteger()
     private val http = OkHttpDataSource.Factory(client)
     private val uploaded = CacheDataSource.Factory()
         .setCache(cache)
@@ -75,24 +70,6 @@ class SongAudio(
         .setUpstreamDataSourceFactory { YouTubeSource(http.createDataSource(), finder, { it.key }, ::locate) }
 
     override fun createDataSource(): DataSource = SongDataSource()
-
-    /** Looks up songs that may be played soon, instead of those named before. */
-    fun prepare(tracks: List<Track>) {
-        val number = preparing.incrementAndGet()
-        lookAhead.execute {
-            for (track in tracks) {
-                if (preparing.get() != number) return@execute
-                val video = track.video ?: continue
-                if (songs.isKept(track.key) || placeOf(uriOf(track)) != Place.YOUTUBE) continue
-                try {
-                    finder.prepare(video, formats.getString(video, null))
-                } catch (e: IOException) {
-                    Log.i(TAG, "Not looking ahead: ${e.message}")
-                    return@execute
-                }
-            }
-        }
-    }
 
     /** Call when a song's audio didn't load, so that the next try looks it up again. */
     fun reject(track: Track) {
@@ -191,7 +168,6 @@ class SongAudio(
     }
 
     companion object {
-        private const val TAG = "SongAudio"
         private const val CACHE_BYTES = 512L * 1024 * 1024
 
         fun uriOf(track: Track): Uri = Uri.Builder().scheme("esound").authority("song").appendQueryParameter("key", track.key).apply {

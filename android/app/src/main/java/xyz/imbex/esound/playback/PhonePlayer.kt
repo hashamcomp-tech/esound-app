@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.imbex.esound.data.Track
+import xyz.imbex.esound.youtube.DirectLookup
 import xyz.imbex.esound.youtube.YouTubeMusic
 
 /** What the player is doing. */
@@ -79,6 +80,9 @@ class PhonePlayer(
 
     /** Called when a song can't be played, with the reason and whether the next one is tried. */
     var onProblem: (track: Track, reason: String, skipped: Boolean) -> Unit = { _, _, _ -> }
+
+    /** Called when YouTube refuses the app a song, which can then play in YouTube's own player. */
+    var onRefused: (track: Track) -> Unit = {}
 
     private val network = context.getSystemService(ConnectivityManager::class.java)
     private val handler = Handler(Looper.getMainLooper())
@@ -237,6 +241,11 @@ class PhonePlayer(
             val track = player.currentMediaItem?.track ?: return
             Log.w(TAG, "Could not play ${track.key}", error)
             if (network.activeNetwork == null) return onProblem(track, "You are offline", false)
+            if (generateSequence(error.cause) { it.cause }.any { it is DirectLookup.NotTrusted } && track.video != null) {
+                // Every other song would be refused too
+                player.pause()
+                return onRefused(track)
+            }
             audio.reject(track)
             if (retried != track.key) {
                 retried = track.key

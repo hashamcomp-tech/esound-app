@@ -80,6 +80,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Why the library couldn't be loaded the first time. */
     var libraryProblem by mutableStateOf<String?>(null)
         private set
+    /** A song that YouTube refused to the app, which plays in YouTube's own player instead. */
+    var onYouTube by mutableStateOf<Track?>(null)
+        private set
     var signingIn by mutableStateOf(false)
         private set
     var signInProblem by mutableStateOf<String?>(null)
@@ -87,13 +90,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val adding = MutableStateFlow(emptySet<String>())
     private var searching: Job? = null
     private var suggesting: Job? = null
-    private var lookingAhead: Job? = null
     private var refreshedAt = 0L
 
     init {
         player.onProblem = { track, reason, skipped ->
             say("Couldn't play ${track.title}: $reason" + if (skipped) " Playing the next song." else "")
         }
+        player.onRefused = { onYouTube = it }
         viewModelScope.launch {
             user.distinctUntilChangedBy { it?.id }.collect {
                 forYou = Loadable.Empty
@@ -245,13 +248,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun List<Recommendations>.toFile() =
         JSONArray(map { JSONObject().put("because", it.basedOn.toJson()).put("songs", it.songs.toJson()) }).toString()
 
-    /** These songs are on the screen, so one of them may be played next. */
-    fun lookAhead(tracks: List<Track>) {
-        lookingAhead?.cancel()
-        lookingAhead = viewModelScope.launch {
-            delay(400) // Not while scrolling
-            app.audio.prepare(tracks.take(LOOK_AHEAD))
-        }
+    fun closeYouTube() {
+        onYouTube = null
+    }
+
+    /** Leaves YouTube's player for the next song in the queue. */
+    fun nextAfterYouTube() {
+        onYouTube = null
+        player.next()
     }
 
     fun play(songs: List<Track>, index: Int) = player.play(songs, index)
@@ -337,8 +341,5 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         const val TAG = "AppViewModel"
         const val REFRESH_AFTER_MS = 60_000L
         const val FOR_YOU_FOR_MS = 6 * 3_600_000L
-
-        // YouTube starts to refuse a phone that asks for a lot
-        const val LOOK_AHEAD = 3
     }
 }

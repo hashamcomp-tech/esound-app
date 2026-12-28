@@ -94,6 +94,16 @@ fun AppScreen(model: AppViewModel) {
             BackHandler { settingsOpen = false }
             Surface(color = MaterialTheme.colorScheme.background) { SettingsScreen(model, onBack = { settingsOpen = false }) }
         }
+        val onYouTube = model.onYouTube
+        AnimatedVisibility(onYouTube != null, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
+            BackHandler(onBack = model::closeYouTube)
+            Surface(color = MaterialTheme.colorScheme.background) {
+                // Keeps the last song while the screen slides away
+                val shown = remember { mutableStateOf(onYouTube) }
+                if (onYouTube != null) shown.value = onYouTube
+                shown.value?.let { YouTubeScreen(model, it, onClose = model::closeYouTube) }
+            }
+        }
         AnimatedVisibility(
             visible = playerOpen && hasSong,
             enter = slideInVertically { it },
