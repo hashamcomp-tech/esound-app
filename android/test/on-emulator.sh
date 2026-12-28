@@ -56,8 +56,8 @@ for log in $out/debug.log $out/release.log; do
   echo "== $log"
   grep -E " (PhoneTest|AudioFinder|YtdlpUpdater|Song[A-Z][a-z]+|PhonePlayer|ESoundApp|AppViewModel|YouTubeSource|MediaFocusControl) *:|E AndroidRuntime" $log | grep -v "	at " | cut -c1-600 | tail -90
 done
-# Small copies of the screenshots, for whoever can only read this log
-for picture in $out/screenshots/*.png; do
-  echo "picture $(basename "$picture" .png) $(convert "$picture" -resize 400x -quality 45 jpg:- | base64 -w0)"
+# The screenshots, for whoever can only read this log
+for picture in $out/screenshots/*.jpg; do
+  echo "picture $(basename "$picture" .jpg) $(base64 -w0 "$picture")"
 done
 exit $failed

@@ -1,5 +1,6 @@
 package xyz.imbex.esound
 
+import android.graphics.Bitmap
 import android.util.Log
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -62,7 +63,9 @@ class Phone {
     fun picture(name: String) {
         // Lets animations and covers finish
         Thread.sleep(1_500)
-        device.takeScreenshot(File(pictures, "$name.png"))
+        val screen = instrumentation.uiAutomation.takeScreenshot() ?: return
+        val small = Bitmap.createScaledBitmap(screen.copy(Bitmap.Config.ARGB_8888, false), 400, 400 * screen.height / screen.width, true)
+        File(pictures, "$name.jpg").outputStream().use { small.compress(Bitmap.CompressFormat.JPEG, 60, it) }
     }
 
     fun waitFor(what: String, seconds: Int, done: () -> Boolean) {

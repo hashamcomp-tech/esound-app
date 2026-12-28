@@ -139,7 +139,8 @@ class PhoneTest {
             db.execSQL("INSERT INTO playlists (name) VALUES ('Road trip')")
             db.execSQL("INSERT INTO playlist_songs VALUES (1, '$TWO')")
         }
-        File(app.filesDir, "songs").apply { mkdirs() }.resolve("$ONE.audio").writeBytes(app.recording)
+        val audio = File(app.cacheDir, "old").apply { writeBytes(app.recording) }
+        assertTrue(app.songs.keep(ONE, audio))
     }
 
     private companion object {
