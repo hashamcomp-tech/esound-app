@@ -19,7 +19,6 @@ const jwt = require('jsonwebtoken');
 
 const db = require('./db');
 const { createPro, readProSettings } = require('./pro');
-const { createAnalytics } = require('./analytics');
 
 const pro = createPro({
   db,
@@ -233,9 +232,6 @@ function requireAuth(req, res, next) {
   }
 }
 
-const analytics = createAnalytics({ db, requireAuth, ownerName: config.setting('ESOUND_OWNER', 'owner') });
-app.use('/api', analytics.router);
-
 // Where a newly saved song goes: 'saving' for a copy on the server, or
 // 'browser' for accounts whose songs the server doesn't store, because they
 // need Pro for that or turned cloud sync off.
@@ -279,9 +275,6 @@ app.post('/api/auth/signup', async (req, res) => {
     const id = crypto.randomUUID();
     const password_hash = await bcrypt.hash(password, 10);
     db.createUser({ id, username, email: email || null, password_hash });
-    // The Android app doesn't ask yet, so its users are asked on the website
-    if (req.body.acceptTerms === true) analytics.agree(id);
-    analytics.record(req, id, 'signup');
 
     const token = jwt.sign({ id, username }, JWT_SECRET, { expiresIn: '30d' });
     res.json({ token, user: { id, username, email: email || null } });
@@ -311,7 +304,6 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(401).json({ error: 'Invalid email/username or password' });
     }
 
-    analytics.record(req, user.id, 'signin');
     const token = jwt.sign({ id: user.id, username: user.username }, JWT_SECRET, { expiresIn: '30d' });
     res.json({ token, user: { id: user.id, username: user.username, email: user.email } });
   } catch (error) {
@@ -468,7 +460,6 @@ app.post('/api/download', requireAuth, (req, res) => {
     });
     const song = db.getSongById(id, req.user.id);
     saver.start(song);
-    analytics.record(req, req.user.id, 'save', { title: details.title, artist: details.artist });
     res.json({ song });
   } catch (error) {
     console.error('Download error:', error);
@@ -506,7 +497,6 @@ app.get('/api/search', requireAuth, async (req, res) => {
   const source = req.query.source || 'ytmusic';
 
   if (!q) return res.json({ results: [] });
-  analytics.record(req, req.user.id, 'search', { query: String(q).slice(0, 200) });
 
   try {
     let results = [];
@@ -914,9 +904,6 @@ async function main() {
     if (pro.isPro(user) && user.cloud_sync) db.getBrowserSongs(user.id).forEach(song => db.updateSong(song.id, { status: 'saving' }));
   }
   saver.resume(db.getUnfinishedSongs(PLACEHOLDER_TITLE)).catch(error => console.error('Could not finish saving songs:', error));
-
-  analytics.removeOld();
-  setInterval(analytics.removeOld, 24 * 60 * 60 * 1000).unref();
 
   // Payments whose customer never came back from the payment page
   if (pro.ready) {
