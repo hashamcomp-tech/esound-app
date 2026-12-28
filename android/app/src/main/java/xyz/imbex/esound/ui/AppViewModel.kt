@@ -59,6 +59,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val settings = app.settings
     val kept = app.songs.kept
     val website = app.address
+    val youTubeAccount = app.youTubeAccount
 
     private val messageQueue = Channel<String>(Channel.BUFFERED)
     val messages = messageQueue.receiveAsFlow()
@@ -247,6 +248,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun List<Recommendations>.toFile() =
         JSONArray(map { JSONObject().put("because", it.basedOn.toJson()).put("songs", it.songs.toJson()) }).toString()
+
+    fun signedInToYouTube() = say("Signed in to YouTube. Songs YouTube asks about are now found with your account.")
 
     fun closeYouTube() {
         onYouTube = null

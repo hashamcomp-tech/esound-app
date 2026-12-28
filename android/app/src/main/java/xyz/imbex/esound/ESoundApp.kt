@@ -34,6 +34,7 @@ import xyz.imbex.esound.playback.SongAudio
 import xyz.imbex.esound.playback.SongKeeper
 import xyz.imbex.esound.youtube.AudioFinder
 import xyz.imbex.esound.youtube.DirectLookup
+import xyz.imbex.esound.youtube.YouTubeAccount
 import xyz.imbex.esound.youtube.YouTubeAudioFinder
 import xyz.imbex.esound.youtube.YouTubeMusic
 import xyz.imbex.esound.youtube.YtdlpUpdater
@@ -51,7 +52,8 @@ open class ESoundApp : Application() {
     }
     private val direct by lazy { DirectLookup(http.newBuilder().readTimeout(5, TimeUnit.SECONDS).build()) }
     val updater by lazy { YtdlpUpdater(this) }
-    open val finder: AudioFinder by lazy { YouTubeAudioFinder(this, updater, direct) }
+    val youTubeAccount by lazy { YouTubeAccount(this) }
+    open val finder: AudioFinder by lazy { YouTubeAudioFinder(this, updater, direct, youTubeAccount) }
     open val youTube by lazy { YouTubeMusic(http) }
     val settings by lazy { Settings(this) }
     val account by lazy { Account(this, address) }
@@ -85,9 +87,11 @@ open class ESoundApp : Application() {
         scope.launch { keepLibrary() }
         // Unpacking and updating yt-dlp is heavy, and it is only the backup
         scope.launch(Dispatchers.IO) {
-            delay(QUIET_START_MS)
+            // A song that needs it may be tapped soon
+            delay(KEEP_AFTER_MS)
             try {
                 updater.prepare()
+                delay(QUIET_START_MS)
                 updater.updateIfOld()
             } catch (e: Exception) {
                 Log.e(TAG, "Could not set up yt-dlp", e)

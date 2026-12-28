@@ -21,7 +21,7 @@ class YtdlpTest {
         val location = try {
             // The direct request never works here, which leaves it to yt-dlp
             val unreachable = OkHttpClient.Builder().addInterceptor { throw IOException("Off for the test") }.build()
-            YouTubeAudioFinder(app, app.updater, DirectLookup(unreachable)).find("A2VpR8HahKc")
+            YouTubeAudioFinder(app, app.updater, DirectLookup(unreachable), app.youTubeAccount).find("A2VpR8HahKc")
         } catch (e: IOException) {
             // yt-dlp worked, but YouTube doesn't trust this computer. That says nothing about a phone.
             if (e is DirectLookup.NotTrusted) assumeNoException(e)

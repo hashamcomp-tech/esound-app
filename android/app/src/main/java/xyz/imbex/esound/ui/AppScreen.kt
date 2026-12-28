@@ -52,6 +52,7 @@ fun AppScreen(model: AppViewModel) {
 
     var playerOpen by rememberSaveable { mutableStateOf(false) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    var signingInToYouTube by rememberSaveable { mutableStateOf(false) }
     val hasSong by remember { model.player.now.map { it.track != null }.distinctUntilChanged() }.collectAsState(false)
     val snackbar = remember { SnackbarHostState() }
     val tabState = rememberSaveableStateHolder()
@@ -92,7 +93,16 @@ fun AppScreen(model: AppViewModel) {
         }
         AnimatedVisibility(settingsOpen, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
             BackHandler { settingsOpen = false }
-            Surface(color = MaterialTheme.colorScheme.background) { SettingsScreen(model, onBack = { settingsOpen = false }) }
+            Surface(color = MaterialTheme.colorScheme.background) { SettingsScreen(model, onBack = { settingsOpen = false }, onYouTubeSignIn = { signingInToYouTube = true }) }
+        }
+        AnimatedVisibility(signingInToYouTube, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
+            BackHandler { signingInToYouTube = false }
+            Surface(color = MaterialTheme.colorScheme.background) {
+                YouTubeSignIn(model.youTubeAccount) { signedIn ->
+                    signingInToYouTube = false
+                    if (signedIn) model.signedInToYouTube()
+                }
+            }
         }
         val onYouTube = model.onYouTube
         AnimatedVisibility(onYouTube != null, enter = slideInVertically { it }, exit = slideOutVertically { it }) {

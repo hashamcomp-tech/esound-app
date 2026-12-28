@@ -5,8 +5,11 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import xyz.imbex.esound.youtube.DirectLookup
+import xyz.imbex.esound.youtube.YouTubeAccount
 import xyz.imbex.esound.youtube.YouTubeAudioFinder
 
 class AudioFinderTest {
@@ -72,5 +75,16 @@ class AudioFinderTest {
         assertEquals("Sign in", assertThrows(IOException::class.java) { DirectLookup.parse(refusal, "a", null, 0) }.message)
         assertThrows(IOException::class.java) { DirectLookup.parse(answer(), "a", null, 0) }
         assertThrows(IOException::class.java) { DirectLookup.parse(answer(audio(140, "mp4", 128)), "b", null, 0) }
+    }
+
+    @Test
+    fun `writes the browser's cookies for yt-dlp`() {
+        val header = "PREF=f6=40; SAPISID=abc/def; __Secure-3PAPISID=x=y"
+        assertTrue(YouTubeAccount.isSignedIn(header))
+        assertFalse(YouTubeAccount.isSignedIn("PREF=f6=40; VISITOR_INFO1_LIVE=z"))
+        assertEquals(
+            listOf(".youtube.com\tTRUE\t/\tTRUE\t9\tPREF\tf6=40", ".youtube.com\tTRUE\t/\tTRUE\t9\t__Secure-3PAPISID\tx=y"),
+            YouTubeAccount.netscape(header, 9).lines().filter { "PREF" in it || "3PAPISID" in it },
+        )
     }
 }

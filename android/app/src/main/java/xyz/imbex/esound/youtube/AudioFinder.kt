@@ -46,13 +46,20 @@ interface AudioFinder {
  * yt-dlp, running on the phone itself. Calls block, for a few seconds if it takes
  * yt-dlp, so keep them off the main thread.
  */
-class YouTubeAudioFinder(context: Context, private val updater: YtdlpUpdater, private val direct: DirectLookup) : AudioFinder {
+class YouTubeAudioFinder(
+    context: Context,
+    private val updater: YtdlpUpdater,
+    private val direct: DirectLookup,
+    private val account: YouTubeAccount,
+) : AudioFinder {
     private class Found(val location: AudioLocation, val at: Long)
 
     private val found = ConcurrentHashMap<String, Found>()
     private val locks = ConcurrentHashMap<String, Any>()
     // Until when YouTube isn't asked anything, after it wanted a proof that this isn't a bot
     @Volatile private var restUntil = 0L
+    // Until when only yt-dlp with the signed-in account is used, after the direct request was refused
+    @Volatile private var signedInUntil = 0L
     // Songs whose quick lookup gave an address that didn't work
     private val thorough = ConcurrentHashMap.newKeySet<String>()
     // One for the song being played, one for the next song or a save
@@ -61,6 +68,7 @@ class YouTubeAudioFinder(context: Context, private val updater: YtdlpUpdater, pr
 
     override fun find(id: String, format: String?): AudioLocation = synchronized(locks.getOrPut(id) { Any() }) {
         known(id)?.let { return it }
+        if (System.currentTimeMillis() < restUntil) throw DirectLookup.NotTrusted()
         val location = askDirectly(id, format) ?: try {
             lookUp(id, format)
         } catch (e: InterruptedException) {
@@ -96,8 +104,7 @@ class YouTubeAudioFinder(context: Context, private val updater: YtdlpUpdater, pr
     private fun known(id: String) = found[id]?.location?.takeIf { it.expiresAt > System.currentTimeMillis() }
 
     private fun askDirectly(id: String, format: String?): AudioLocation? {
-        if (System.currentTimeMillis() < restUntil) throw DirectLookup.NotTrusted()
-        if (id in thorough) return null
+        if (id in thorough || (account.cookies != null && System.currentTimeMillis() < signedInUntil)) return null
         val started = System.currentTimeMillis()
         return try {
             direct.find(id, format).also { Log.i(TAG, "Found $id in ${System.currentTimeMillis() - started} ms (direct)") }
@@ -107,7 +114,11 @@ class YouTubeAudioFinder(context: Context, private val updater: YtdlpUpdater, pr
         } catch (e: InterruptedIOException) {
             throw e // Another song was picked
         } catch (e: DirectLookup.NotTrusted) {
-            throw refused() // yt-dlp would only be another way around it
+            // YouTube asks to sign in. Without an account, yt-dlp would only be another way around that.
+            if (account.cookies == null) throw refused()
+            Log.i(TAG, "YouTube asked to sign in, so $id is found with the signed-in account")
+            signedInUntil = System.currentTimeMillis() + REST_MS
+            null
         } catch (e: IOException) {
             Log.w(TAG, "YouTube didn't directly give $id: ${e.message}")
             null
@@ -141,8 +152,8 @@ class YouTubeAudioFinder(context: Context, private val updater: YtdlpUpdater, pr
             .addOption("--cache-dir", cacheFolder.absolutePath)
             .addOption("--format", listOfNotNull(format, FORMATS).joinToString("/"))
             .addOption("--print", "%(.{url,http_headers,format_id,filesize})j")
-            // DirectLookup already tried this one, and its addresses don't always work
-            .addOption("--extractor-args", "youtube:player_client=default,-visionos")
+            // The same as on the Mac: yt-dlp's own choice of YouTube's apps, and the account if there is one
+            .apply { account.cookies?.let { addOption("--cookies", it.absolutePath) } }
         val started = System.currentTimeMillis()
         val output = YoutubeDL.execute(request).out
         Log.i(TAG, "Found $id in ${System.currentTimeMillis() - started} ms (yt-dlp)")

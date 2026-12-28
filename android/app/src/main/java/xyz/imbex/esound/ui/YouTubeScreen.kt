@@ -25,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -57,8 +58,10 @@ fun YouTubeScreen(model: AppViewModel, track: Track, onClose: () -> Unit) {
             IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, "Close YouTube's player") }
             ScreenTitle("Playing on YouTube")
         }
+        val signedIn by model.youTubeAccount.signedIn.collectAsState()
         Text(
-            "YouTube refused this song to the app for now, so it plays in YouTube's own player. It stops when you leave the app.",
+            "YouTube refused this song to the app for now, so it plays in YouTube's own player. It stops when you leave the app." +
+                if (signedIn) "" else " Signing in to YouTube in Settings lets the app ask as you, which YouTube refuses less.",
             Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

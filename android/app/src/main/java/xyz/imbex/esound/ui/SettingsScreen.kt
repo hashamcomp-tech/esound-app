@@ -28,7 +28,7 @@ import androidx.compose.ui.unit.dp
 import xyz.imbex.esound.BuildConfig
 
 @Composable
-fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
+fun SettingsScreen(model: AppViewModel, onBack: () -> Unit, onYouTubeSignIn: () -> Unit) {
     val user by model.user.collectAsState()
     val keepSongs by model.settings.keepSongs.collectAsState()
     val wifiOnly by model.settings.wifiOnly.collectAsState()
@@ -43,6 +43,16 @@ fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
         Entry("Signed in as ${user?.name.orEmpty()}", "${songs.count { it.key in kept }} of ${songs.size} saved songs are on this phone")
         Switchable("Keep saved songs on this phone", "They start at once and play without internet", keepSongs, model.settings::setKeepSongs)
         Switchable("Only over Wi-Fi", "Songs you save yourself still load right away", wifiOnly, model.settings::setWifiOnly)
+        val signedInToYouTube by model.youTubeAccount.signedIn.collectAsState()
+        if (signedInToYouTube) {
+            Entry("Signed in to YouTube", "Tap to sign out. Songs YouTube asks about are found with your account.", Modifier.clickable { model.youTubeAccount.signOut() })
+        } else {
+            Entry(
+                "Sign in to YouTube",
+                "Lets the app ask YouTube as you, like your Mac does, when YouTube asks to confirm you're not a bot. YouTube can restrict accounts used by apps like this, so a spare account is safer.",
+                Modifier.clickable(onClick = onYouTubeSignIn),
+            )
+        }
         Entry("Open the website", "For eSound Pro and other account settings", Modifier.clickable { browser.openUri(model.website) })
         Entry("Sign out", "Songs stay on this phone", Modifier.clickable {
             onBack()
